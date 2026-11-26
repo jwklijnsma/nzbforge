@@ -19,11 +19,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
-from sqlalchemy import insert, select
+from sqlalchemy import delete, insert, select
+from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
 
 from .db import SessionLocal, init_db
-from .models import Collection, Group, Release
+from .models import Collection, CollectionChunk, Group, Release
 from .enrich import enrich_pending
 from .parse import categorize, extract_title, file_exts, parse_subject, release_info, searchname
 
@@ -507,29 +508,41 @@ def parse_overview(lines):
     return parsed
 
 
+def _counters(data):
+    """files/have for a collection that only has `data` (new ones, and rows from before the counters)."""
+    return {n: f["total"] for n, f in data.items()}, sum(len(f["parts"]) for f in data.values())
+
+
 def ingest(db, group, parsed, commit=True):
     """Store parsed headers (see parse_overview; raw XOVER lines are parsed here too).
 
-    Existing collections are updated through the ORM; new ones (most of them in obfuscated groups,
-    where nearly every post is its own collection) go in with one bulk INSERT.
+    New collections go in with one bulk INSERT. For existing ones only the new parts are written (one
+    small CollectionChunk row per collection per batch) plus their counters; their part lists are never
+    read back here. Before, every batch loaded and rewrote each touched collection's whole part list,
+    so a big upload spread over many batches got slower with every batch.
     """
     if parsed and isinstance(parsed[0], str):
         parsed = parse_overview(parsed)
-    # one query for every collection this batch touches (instead of one per post)
+    # one query for every collection this batch touches (instead of one per post), without part lists
     cache = {}
     bases = list({p[5] for p in parsed})
     for i in range(0, len(bases), 500):
-        for col in db.scalars(select(Collection).where(Collection.group_id == group.id,
-                                                       Collection.base.in_(bases[i:i + 500]))):
+        for col in db.scalars(select(Collection).options(defer(Collection.data))
+                              .where(Collection.group_id == group.id, Collection.base.in_(bases[i:i + 500]))):
             cache[(col.poster, col.base)] = col
-    touched, new = {}, {}
+    added, new = {}, {}  # added: collection id -> {file: {part: [msgid, bytes]}}
     for info, poster, msgid, when, nbytes, base in parsed:
         key = (poster, base)
         col = cache.get(key)
         if col is not None:
-            touched[id(col)] = col
-            entry = col.data.setdefault(info["file"], {"total": info["parts_total"], "parts": {}})
-            entry["parts"][str(info["part"])] = [msgid, nbytes]
+            if col.have is None:  # from before the counters: count its stored parts once
+                col.files, col.have = _counters(col.data)
+            parts = added.setdefault(col.id, {}).setdefault(info["file"], {})
+            if str(info["part"]) not in parts:
+                parts[str(info["part"])] = [msgid, nbytes]
+                col.have += 1
+            if info["file"] not in col.files:
+                col.files = {**col.files, info["file"]: info["parts_total"]}
             col.set_total = col.set_total or info["set_total"]
             col.updated = max(col.updated, when)
             col.posted = min(col.posted, when)
@@ -543,30 +556,55 @@ def ingest(db, group, parsed, commit=True):
         row["set_total"] = row["set_total"] or info["set_total"]
         row["updated"] = max(row["updated"], when)
         row["posted"] = min(row["posted"], when)
-    for col in touched.values():
-        flag_modified(col, "data")
+    db.flush()
+    if added:
+        chunks = [{"collection_id": cid, "parts": parts} for cid, parts in added.items()]
+        for i in range(0, len(chunks), 2000):
+            db.execute(insert(CollectionChunk), chunks[i:i + 2000])
     if new:
-        db.flush()
         rows = list(new.values())
+        for r in rows:
+            r["files"], r["have"] = _counters(r["data"])
         for i in range(0, len(rows), 2000):
             db.execute(insert(Collection), rows[i:i + 2000])
     if commit:
         db.commit()
 
 
-def make_release(db, col, group_name):
+def collection_data(db, col):
+    """All parts of a collection: its own `data` plus every chunk, in the {file: {total, parts}} shape."""
+    data = {n: {"total": f["total"], "parts": dict(f["parts"])} for n, f in (col.data or {}).items()}
+    totals = col.files or {}
+    for parts in db.scalars(select(CollectionChunk.parts).where(CollectionChunk.collection_id == col.id)
+                            .order_by(CollectionChunk.id)):
+        for name, ps in parts.items():
+            data.setdefault(name, {"total": totals.get(name, 0), "parts": {}})["parts"].update(ps)
+    for name, f in data.items():
+        f["total"] = f["total"] or totals.get(name) or len(f["parts"])
+    return data
+
+
+def _drop_collections(db, ids):
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        db.execute(delete(CollectionChunk).where(CollectionChunk.collection_id.in_(part)))
+        db.execute(delete(Collection).where(Collection.id.in_(part)))
+
+
+def make_release(db, col, group_name, data=None):
     guid = hashlib.sha1(f"{group_name}|{col.poster}|{col.base}".encode()).hexdigest()
     if db.scalar(select(Release.id).where(Release.guid == guid)):
         return False
+    data = data if data is not None else collection_data(db, col)
     files_data = [
         {"name": n, "total": f["total"],
          "parts": sorted([int(k), v[0], v[1]] for k, v in f["parts"].items())}
-        for n, f in sorted(col.data.items())
+        for n, f in sorted(data.items())
     ]
     cat, season, episode = categorize(col.base, file_exts(files_data))
     title, year = extract_title(col.base)
     size = sum(p[2] for fd in files_data for p in fd["parts"])
-    files = sum(1 for n in col.data if not n.lower().endswith(".par2")) or 1
+    files = sum(1 for n in data if not n.lower().endswith(".par2")) or 1
     db.add(Release(guid=guid, name=col.base, searchname=searchname(col.base), group_name=group_name,
                    poster=col.poster, posted=col.posted, size=size, category=cat, season=season,
                    episode=episode, files=files, files_data=files_data, title=title, year=year,
@@ -589,31 +627,58 @@ def tag_pending(db, limit=5000):
     return len(rows)
 
 
+FINALIZE_SECONDS = int(os.getenv("FINALIZE_SECONDS", "60"))  # time budget per round; continues next round
+_finalize_from = 0  # collection id where the previous round stopped (all idle collections get their turn)
+
+
 def finalize(db):
+    """Turn complete collections into releases and drop stale ones.
+
+    Walks every collection idle for 10+ minutes using only its counters (no part lists), in id order,
+    picking up where the previous round stopped. Before, each round loaded the same 20,000 oldest
+    collections with all their parts; during a backfill those were mostly unfinished, so newer
+    finished posts waited and every round was slow.
+    """
+    global _finalize_from
     now = datetime.utcnow()
+    t0 = time.monotonic()
     names = {}
     made = dropped = 0
-    # Every outcome below needs >= 10 minutes without new parts: skip the (often huge) collections still
-    # being posted instead of loading their part lists on every processing round.
+    # Every outcome below needs >= 10 minutes without new parts.
     idle_since = now - timedelta(minutes=10)
-    q = select(Collection).where(Collection.updated < idle_since).order_by(Collection.updated).limit(20000)
-    for col in db.scalars(q).all():
-        have = sum(len(f["parts"]) for f in col.data.values())
-        want = sum(f["total"] for f in col.data.values())
-        comp = have / want if want else 0
-        idle = now - col.updated
-        has_main = any(not n.lower().endswith(".par2") for n in col.data)
-        set_ok = col.set_total is None or len(col.data) >= col.set_total
-        ready = (comp >= 0.99 and set_ok and idle > timedelta(minutes=10)) or \
-                (comp >= MIN_COMPLETION and has_main and idle > timedelta(hours=2))
-        if ready:
-            gname = names.get(col.group_id) or names.setdefault(col.group_id, db.get(Group, col.group_id).name)
-            made += make_release(db, col, gname)
-            db.delete(col)
-        elif idle > timedelta(days=EXPIRE_DAYS):
-            db.delete(col)
-            dropped += 1
-    db.commit()
+    light = select(Collection).options(defer(Collection.data)).where(Collection.updated < idle_since)
+    start = _finalize_from
+    while True:
+        cols = db.scalars(light.where(Collection.id > start).order_by(Collection.id).limit(5000)).all()
+        if not cols:
+            _finalize_from = 0  # walked them all: next round starts from the beginning
+            break
+        start = cols[-1].id
+        ready_ids, stale_ids = [], []
+        for col in cols:
+            if col.have is None:  # from before the counters
+                col.files, col.have = _counters(col.data)
+            want = sum(col.files.values())
+            comp = min(1.0, col.have / want) if want else 0
+            idle = now - col.updated
+            has_main = any(not n.lower().endswith(".par2") for n in col.files)
+            set_ok = col.set_total is None or len(col.files) >= col.set_total
+            ready = (comp >= 0.99 and set_ok) or \
+                    (comp >= MIN_COMPLETION and has_main and idle > timedelta(hours=2))
+            if ready:
+                gname = names.get(col.group_id) or names.setdefault(col.group_id, db.get(Group, col.group_id).name)
+                made += make_release(db, col, gname)
+                ready_ids.append(col.id)
+            elif idle > timedelta(days=EXPIRE_DAYS):
+                stale_ids.append(col.id)
+                dropped += 1
+        db.flush()
+        _drop_collections(db, ready_ids + stale_ids)
+        db.commit()
+        db.expunge_all()
+        if time.monotonic() - t0 > FINALIZE_SECONDS:
+            _finalize_from = start  # out of time: continue here next round
+            break
     log.info("finalize: %d releases created, %d expired", made, dropped)
     return made
 

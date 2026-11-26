@@ -14,7 +14,7 @@ from sqlalchemy import func, or_, select
 from . import newznab as nz
 from . import downloader, scanner
 from .db import SessionLocal, init_db
-from .models import Collection, Group, Release, User
+from .models import Collection, CollectionChunk, Group, Release, User
 from .nzb import build_nzb
 
 
@@ -271,6 +271,8 @@ def delete_group(name: str, admin: User = Depends(admin_user), db=Depends(get_db
     g = db.scalar(select(Group).where(Group.name == name))
     if not g:
         raise HTTPException(404, "No such group")
+    db.execute(CollectionChunk.__table__.delete().where(CollectionChunk.collection_id.in_(
+        select(Collection.id).where(Collection.group_id == g.id))))
     db.execute(Collection.__table__.delete().where(Collection.group_id == g.id))
     db.delete(g)
     db.commit()
