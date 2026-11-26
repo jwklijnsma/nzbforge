@@ -16,7 +16,8 @@ if URL.startswith("sqlite"):
     def _sqlite_pragmas(dbapi_conn, _):
         # WAL: the scanner writes while the web UI keeps reading; NORMAL sync is safe with WAL and much faster
         cur = dbapi_conn.cursor()
-        for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "cache_size=-65536", "temp_store=MEMORY"):
+        for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "cache_size=-65536", "temp_store=MEMORY",
+                       "foreign_keys=ON"):  # deleting a collection also deletes its chunks
             cur.execute(f"PRAGMA {pragma}")
         cur.close()
 
