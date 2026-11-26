@@ -200,3 +200,13 @@ def test_collection_from_before_counters_is_upgraded(client):
         assert [p[1] for p in rel.files_data[0]["parts"]] == ["<1@x>", "<2@x>"]
         rel.enriched_at, rel.genres = scanner.datetime.utcnow(), ""  # keep it out of the metadata tests
         db.commit()
+
+
+def test_fast_date_parser_matches_email_parser():
+    from email.utils import parsedate_to_datetime
+    from datetime import timezone
+    for s in ("Mon, 23 Nov 2026 20:00:00 +0000", "Mon, 23 Nov 2026 21:30:05 +0130", "23 Nov 2026 20:00:00 GMT",
+              "Tue, 1 Dec 2026 01:02:03 -0500", "Mon, 23 Nov 2026 20:00 +0000", "Mon, 23 Nov 2026 20:00:00 CET",
+              "1 jan 2026 00:00:00 +0000"):
+        d = parsedate_to_datetime(s)
+        assert scanner.parse_date(s) == (d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo else d), s

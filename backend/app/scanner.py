@@ -4,6 +4,7 @@ Runs inside the web process by default (started from app.main, see SCANNER),
 or standalone with: python -m app.scanner
 """
 import fnmatch
+import functools
 import hashlib
 import logging
 import os
@@ -481,8 +482,29 @@ class Pool:
         for c in conns:
             c.close()
 
+_MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
+                                        "Nov", "Dec"), 1)}
+
+
+@functools.lru_cache(maxsize=1 << 16)  # parts of one post share their date to the second: mostly cache hits
 def parse_date(s):
+    """Overview date -> naive UTC. Fast path for the usual 'Mon, 23 Nov 2026 20:00:00 +0000'."""
     try:
+        p = s.split()
+        if p and p[0].endswith(","):
+            p = p[1:]
+        day, mon, year, hms = p[:4]
+        tz = p[4] if len(p) > 4 else "+0000"
+        hh, mm, *ss = hms.split(":")
+        d = datetime(int(year), _MONTHS[mon[:3].title()], int(day), int(hh), int(mm), int(ss[0]) if ss else 0)
+        if tz[0] in "+-" and len(tz) == 5 and tz[1:].isdigit():
+            off = timedelta(hours=int(tz[1:3]), minutes=int(tz[3:]))
+            return d - off if tz[0] == "+" else d + off
+        if tz.upper() in ("GMT", "UTC", "UT", "Z"):
+            return d
+    except (ValueError, KeyError, IndexError):
+        pass
+    try:  # anything unusual: the full RFC 2822 parser
         d = parsedate_to_datetime(s)
         return d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo else d
     except Exception:
@@ -531,21 +553,27 @@ def ingest(db, group, parsed, commit=True):
                               .where(Collection.group_id == group.id, Collection.base.in_(bases[i:i + 500]))):
             cache[(col.poster, col.base)] = col
     added, new = {}, {}  # added: collection id -> {file: {part: [msgid, bytes]}}
+    acc = {}  # collection id -> [col, new files, set_total, newest, oldest]: written once per batch
     for info, poster, msgid, when, nbytes, base in parsed:
         key = (poster, base)
         col = cache.get(key)
         if col is not None:
-            if col.have is None:  # from before the counters: count its stored parts once
-                col.files, col.have = _counters(col.data)
+            a = acc.get(col.id)
+            if a is None:
+                if col.have is None:  # from before the counters: count its stored parts once
+                    col.files, col.have = _counters(col.data)
+                a = acc[col.id] = [col, {}, col.set_total, col.updated, col.posted, 0]
             parts = added.setdefault(col.id, {}).setdefault(info["file"], {})
             if str(info["part"]) not in parts:
                 parts[str(info["part"])] = [msgid, nbytes]
-                col.have += 1
+                a[5] += 1
             if info["file"] not in col.files:
-                col.files = {**col.files, info["file"]: info["parts_total"]}
-            col.set_total = col.set_total or info["set_total"]
-            col.updated = max(col.updated, when)
-            col.posted = min(col.posted, when)
+                a[1][info["file"]] = info["parts_total"]
+            a[2] = a[2] or info["set_total"]
+            if when > a[3]:
+                a[3] = when
+            if when < a[4]:
+                a[4] = when
             continue
         row = new.get(key)
         if row is None:
@@ -556,6 +584,11 @@ def ingest(db, group, parsed, commit=True):
         row["set_total"] = row["set_total"] or info["set_total"]
         row["updated"] = max(row["updated"], when)
         row["posted"] = min(row["posted"], when)
+    for col, files, set_total, newest, oldest, have in acc.values():
+        if files:
+            col.files = {**col.files, **files}
+        col.have += have
+        col.set_total, col.updated, col.posted = set_total, newest, oldest
     db.flush()
     if added:
         chunks = [{"collection_id": cid, "parts": parts} for cid, parts in added.items()]
