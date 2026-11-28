@@ -1,0 +1,21 @@
+# Run with Podman + systemd (Quadlet)
+
+Units for Podman 4.4+ are in [`deploy/podman`](https://github.com/jwklijnsma/nzbforge/blob/main/deploy/podman): one `nzbforge` container (API + UI on :8000 and the
+header scanner in the same process) with the `nzbforge-data` volume (SQLite in `/data`).
+
+```bash
+git clone https://github.com/jwklijnsma/nzbforge && cd nzbforge/deploy/podman
+./install.sh                     # rootless: ~/.config/containers/systemd; use `sudo ./install.sh` for rootful
+$EDITOR ~/.config/nzbforge/nzbforge.env      # NNTP_* and more, see Configuration (ADMIN_KEY is generated)
+systemctl --user start nzbforge
+loginctl enable-linger $USER     # start at boot / keep running after logout
+podman exec nzbforge python -m app.cli add-group alt.binaries.example
+journalctl --user -u nzbforge -f
+```
+The units carry `AutoUpdate=registry`, so `systemctl --user enable --now podman-auto-update.timer` keeps them on the latest release.
+If the GHCR package is private, run `podman login ghcr.io` first.
+
+The unit restarts the container when its health check (`/api?t=caps`) fails 5 times in a row (after a 2-minute start
+period). While troubleshooting you can turn that off with `HealthOnFailure=none` in `nzbforge.container`, then
+`systemctl daemon-reload`. If the web server ever stops answering for 30 seconds, nzbforge writes the stack of every
+thread to the log (`podman logs nzbforge`), which shows where it is stuck.
