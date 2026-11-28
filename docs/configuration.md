@@ -1,0 +1,86 @@
+# Configuration
+
+All settings are environment variables. Put them in `backend/.env` (manual install) or in the env file the Podman
+unit reads (`~/.config/nzbforge/nzbforge.env` rootless, `/etc/nzbforge/nzbforge.env` rootful), one `KEY=value` per line.
+In the Podman env file, don't put quotes or comments after a value. After a change, restart nzbforge
+(`systemctl --user restart nzbforge`, or without `--user` for rootful).
+
+## General
+| Option | Default | What it does |
+|---|---|---|
+| `DATABASE_URL` | `sqlite:///./nzbforge.db` (container: `sqlite:////data/nzbforge.db`) | Database. SQLite, Postgres or MariaDB, see [Database](database.md). |
+| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet; the key is also printed in the log. Changing it later has no effect: use `python -m app.cli list`. |
+| `SCANNER` | `auto` | Header scanner inside the web process. `auto`: on when `NNTP_HOST` is set. `1`: always on. `0`: off (pulling by hand from the Admin tab still works). |
+
+## Usenet server
+| Option | Default | What it does |
+|---|---|---|
+| `NNTP_HOST` | – | Your provider's news server, e.g. `news.example.com`. Without it nothing is pulled. |
+| `NNTP_PORT` | `563` | Port. Usually 563 with SSL, 119 without. |
+| `NNTP_SSL` | `1` | `1` = SSL/TLS, `0` = plain text. |
+| `NNTP_USER` / `NNTP_PASS` | – | Your provider login. |
+| `NNTP_CONNECTIONS` | `8` | Parallel connections for headers and NFOs. Keep the total of nzbforge **plus your downloader** under your provider's connection limit. |
+| `NNTP_TIMEOUT` | `60` | Seconds a connection may stay silent before the request is retried on a fresh connection. A header range that times out twice is fetched again in smaller pieces. |
+| `NNTP_RETRIES` | `4` | Tries per request before a group is skipped for this pull. From the third try on, a brand-new connection is used. |
+| `NNTP_IDLE_CHECK` | `20` | A connection that sat idle this many seconds is checked (`DATE`) before reuse; providers close idle connections, and reusing a dead one gave `EOFError: connection closed`. |
+| `NNTP_CONNECT_TIMEOUT` | `30` | Seconds to connect and get the server's greeting. A refused connection (e.g. *502 too many connections*) makes nzbforge continue with the connections it already has. |
+| `NNTP_COMPRESS` | `1` | Ask for compressed headers (`XFEATURE COMPRESS GZIP`). Providers without it are detected automatically, and if compressed replies can't be decoded it is switched off for the rest of the pull (a dropped connection or timeout doesn't count). Set `0` to switch it off. |
+
+## Scanning
+| Option | Default | What it does |
+|---|---|---|
+| `SCAN_INTERVAL` | `300` | Seconds between automatic pulls. "Pull now" in the Admin tab doesn't wait for this. |
+| `INITIAL_ARTICLES` | `200000` | How far back to start in a group that has never been pulled (number of headers). Lower it (e.g. `20000`) when you import many groups. |
+| `SCAN_BATCH` | `10000` | Headers per XOVER request. |
+| `POSTPROCESS_EVERY` | `300` | During long pulls, build releases and fetch NFOs every N seconds, so new spots appear before the pull is done. |
+| `ENRICH_EVERY` | `60` | During a pull, metadata (TVmaze/TMDB/Cinemeta) is looked up on its own thread every N seconds, so the rate-limited lookups never pause the header download. |
+| `MIN_COMPLETION` | `0.90` | A post becomes a release when it is complete, or at least this complete (0-1) and has had no new parts for 2 hours. |
+| `EXPIRE_DAYS` | `3` | Unfinished posts older than this are dropped. |
+| `NFO_PER_PASS` | `100` | NFO files downloaded per processing round. |
+
+## Metadata (posters, descriptions, genres, ratings)
+| Option | Default | What it does |
+|---|---|---|
+| `TMDB_API_KEY` | – | Optional. TMDB API key (free at themoviedb.org); when set, movies are looked up on TMDB first. Without it movies still get metadata from Cinemeta. |
+| `CINEMETA` | `1` | Free, keyless metadata from Cinemeta (Stremio's public IMDb-based catalogue): IMDb id, poster, plot, genres, IMDb rating. Used for **movies** (or after TMDB when a key is set) and for **shows TVmaze doesn't know**. `0` = off. |
+| `CINEMETA_URL` | `https://v3-cinemeta.strem.io` | Cinemeta address, e.g. for a self-hosted copy. |
+| `ENRICH_PER_PASS` | `1000` | Releases looked up per processing round. |
+| `ENRICH_WORKERS` | `8` | Parallel lookups. Each site's rate limit is respected anyway (TVmaze 2/s, TMDB 20/s, Cinemeta 5/s). |
+
+## Send to downloader (NZBGet / SABnzbd)
+Shows a **Send** button in the spot list and spot view.
+
+| Option | Default | What it does |
+|---|---|---|
+| `DOWNLOADER` | – | `nzbget` or `sabnzbd`. Empty = no Send button. |
+| `DOWNLOADER_URL` | – | e.g. `http://nzbget:6789` or `http://sabnzbd:8080`. |
+| `DOWNLOADER_USER` / `DOWNLOADER_PASS` | – | NZBGet control username/password. |
+| `DOWNLOADER_APIKEY` | – | SABnzbd API key. |
+| `DOWNLOADER_CATEGORIES` | NZBGet: `Movies`, `Series`, `Music`, `Software`; SABnzbd: `movies`, `tv`, `audio`, `software` | Newznab category to downloader category, e.g. `2000=Movies,5000=Series,3000=Music`. A subcategory (`2045`) falls back to its parent (`2000`). |
+| `DOWNLOADER_PRIORITY` | `normal` | Priority of NZBs sent with **Send**: `low`, `normal`, `high`, `veryhigh` or `force` (starts at once, even when the queue is paused). |
+
+## Web server
+These are uvicorn options, on the command line rather than in the env file (the container already uses them):
+
+| Option | What it does |
+|---|---|
+| `--host 0.0.0.0 --port 8000` | Where the API and UI listen. In the Podman unit change `PublishPort=8000:8000` instead. |
+| `--proxy-headers` | Behind a reverse proxy: use the `X-Forwarded-*` headers so NZB links in the API get the right host and scheme. |
+| `--workers` | Keep at 1 (the default): every worker would start its own scanner. |
+
+## Example
+```ini
+DATABASE_URL=sqlite:////data/nzbforge.db
+NNTP_HOST=news.example.com
+NNTP_PORT=563
+NNTP_SSL=1
+NNTP_USER=me
+NNTP_PASS=secret
+NNTP_CONNECTIONS=8
+INITIAL_ARTICLES=20000
+TMDB_API_KEY=0123456789abcdef
+DOWNLOADER=nzbget
+DOWNLOADER_URL=http://192.168.1.10:6789
+DOWNLOADER_USER=nzbget
+DOWNLOADER_PASS=tegbzn6789
+```
