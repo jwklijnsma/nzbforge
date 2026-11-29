@@ -510,6 +510,52 @@ function ImportCard({ api, jobs, setJobs, onDone }) {
   );
 }
 
+function SourcesCard({ api }) {
+  const [s, setS] = useState(null);
+  const [name, setName] = useState("");
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    try { setS(await api("/web/sources")); setError(""); } catch (e) { setError(e.message); }
+  }, [api]);
+  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+  const add = async () => {
+    setError("");
+    try { await api("/web/telegram", { method: "POST", body: JSON.stringify({ name }) }); setName(""); load(); }
+    catch (e) { setError(e.message); }
+  };
+  const remove = async (c) => {
+    if (!window.confirm(`Stop reading @${c}? Releases already found stay.`)) return;
+    try { await api(`/web/telegram/${encodeURIComponent(c)}`, { method: "DELETE" }); load(); } catch (e) { setError(e.message); }
+  };
+  if (!s) return <div className="card"><h3>Telegram, archive.org, peers</h3>{error && <p className="error">{error}</p>}</div>;
+  const active = s.jobs.filter((j) => ["Queued", "Downloading"].includes(j.status));
+  return (
+    <div className="card">
+      <h3>Telegram, archive.org, peers</h3>
+      <div className="row">
+        <input value={name} placeholder="@channel or https://t.me/channel" aria-label="Telegram channel"
+          onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && name && add()} />
+        <button onClick={add} disabled={!name}>Add channel</button>
+      </div>
+      {s.telegram.channels.map((c) => (
+        <p key={c.name} className="count small">
+          @{c.name}{c.title && ` (${c.title})`} · read up to post {num(c.last_post)} · {fmtAgo(c.scanned_at)}
+          {c.last_error && <span className="error"> · {c.last_error}</span>}{" "}
+          <button className="small ghost" onClick={() => remove(c.name)}>Remove</button>
+        </p>
+      ))}
+      <p className="count small">
+        Telegram: {num(s.telegram.releases)} releases · {s.telegram.can_download ? "fetching with your account" : "fetching needs TELEGRAM_SESSION"}
+        <br />archive.org: {s.archive.enabled ? `on (asked live) · ${num(s.archive.releases)} films seen` : "off (ARCHIVE_ORG=1)"}
+        <br />Sharing: {s.sharing.enabled ? "on" : "off"} · {num(s.sharing.from_peers)} releases from {s.sharing.peers.length} peer(s)
+        {s.sharing.peers.filter((p) => p.last_error).map((p) => <span key={p.url} className="error"><br />{p.url}: {p.last_error}</span>)}
+        {active.length > 0 && <><br />Fetching: {active.map((j) => `${j.name} ${j.total ? Math.round(100 * j.done / j.total) : 0}%`).join(", ")}</>}
+      </p>
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
 const GROUP_PAGE = 200;
 
 function Admin({ api, apiKey, jobs, setJobs }) {
@@ -573,6 +619,7 @@ function Admin({ api, apiKey, jobs, setJobs }) {
       <div className="cards">
         <ScannerCard api={api} jobs={jobs} setJobs={setJobs} hasGroups={active > 0} />
         <ImportCard api={api} jobs={jobs} setJobs={setJobs} onDone={load} />
+        <SourcesCard api={api} />
       </div>
       {error && <p className="error">{error}</p>}
 
@@ -620,6 +667,8 @@ function Admin({ api, apiKey, jobs, setJobs }) {
       <div className="indexer-url">
         <p>Add this to Prowlarr as a Generic Newznab indexer:</p>
         <code>URL: {location.origin} &nbsp; API path: /api &nbsp; API key: {apiKey}</code>
+        <p>Telegram and archive.org releases: a second indexer with API path <code className="inline">/direct/api</code>,
+          tied to an SABnzbd download client with host and port of nzbforge, URL base <code className="inline">/sabnzbd</code> and the same API key.</p>
       </div>
     </section>
   );

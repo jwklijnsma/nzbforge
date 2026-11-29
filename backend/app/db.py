@@ -40,7 +40,7 @@ def _add_missing_columns():
             for col in table.columns:
                 if col.name not in have:
                     conn.execute(text(f"ALTER TABLE {table.name} ADD COLUMN {col.name} {col.type.compile(engine.dialect)}"))
-        for c in ("imdbid", "tvdbid", "tmdbid", "resolution", "source"):
+        for c in ("imdbid", "tvdbid", "tmdbid", "resolution", "source", "origin"):
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_releases_{c} ON releases ({c})"))
         # batch lookup of collections by name (scanner.ingest)
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_collections_group_base ON collections (group_id, base)"))

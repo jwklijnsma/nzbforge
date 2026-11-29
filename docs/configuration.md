@@ -47,6 +47,10 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `ENRICH_PER_PASS` | `1000` | Releases looked up per processing round. |
 | `ENRICH_WORKERS` | `8` | Parallel lookups. Each site's rate limit is respected anyway (TVmaze 2/s, TMDB 20/s, Cinemeta 5/s). |
 
+## Telegram, archive.org, peers
+Extra sources besides Usenet, all off by default: `TELEGRAM_*`, `ARCHIVE_ORG`, `SHARE`, `PEERS`, `DIRECT_DIR` and
+more. See [Telegram, archive.org and peers](sources.md) for the settings and the Sonarr/Radarr setup.
+
 ## Send to downloader (NZBGet / SABnzbd)
 Shows a **Send** button in the spot list and spot view.
 

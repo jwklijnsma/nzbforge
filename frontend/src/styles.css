@@ -141,6 +141,7 @@ table.files { width: 100%; border-collapse: collapse; }
 .searchbar input { flex: 1 1 280px; }
 .searchbar button, .signin button { border: 0; border-radius: 4px; padding: 7px 16px; background: var(--accent); color: #fff; }
 .indexer-url { margin-top: 24px; color: var(--muted); }
+.indexer-url code.inline { display: inline; padding: 1px 4px; }
 .indexer-url code { display: block; background: var(--panel); border: 1px solid var(--line); padding: 10px; border-radius: 4px; color: var(--ink); overflow-x: auto; }
 .signin { max-width: 360px; margin: 14vh auto; padding: 0 20px; display: grid; gap: 10px; }
 .signin h1 { margin: 0; color: var(--bar); }

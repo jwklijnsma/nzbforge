@@ -84,3 +84,49 @@ class Release(Base):
     edition: Mapped[str | None] = mapped_column(String(128), nullable=True)
     release_group: Mapped[str | None] = mapped_column(String(32), nullable=True)
     info_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # Where it comes from. None/"usenet": headers from the news server (an NZB). "telegram" / "archive":
+    # a file nzbforge fetches itself (direct.py); origin_ref says where. shared_from: the peer it came from.
+    origin: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    origin_ref: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    shared_from: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class TelegramChannel(Base):
+    """A public Telegram channel read through its web preview (t.me/s/<name>)."""
+    __tablename__ = "telegram_channels"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_post: Mapped[int] = mapped_column(BigInteger, default=0)
+    scanned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class Peer(Base):
+    """Another nzbforge install whose shared index is pulled (peers.py)."""
+    __tablename__ = "peers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    url: Mapped[str] = mapped_column(String(255), unique=True)
+    after_id: Mapped[int] = mapped_column(BigInteger, default=0)   # the last release id taken from it
+    pulled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    received: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class DirectJob(Base):
+    """A Telegram / archive.org file being fetched for Sonarr/Radarr (the SABnzbd look-alike in direct.py)."""
+    __tablename__ = "direct_jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    nzo_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    guid: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(512))
+    category: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(16), default="Queued")  # Queued Downloading Completed Failed
+    done_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    total_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    storage: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    added: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    finished: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

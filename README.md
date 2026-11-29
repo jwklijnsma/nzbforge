@@ -86,6 +86,23 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `ENRICH_PER_PASS` | `1000` | Releases looked up per processing round. |
 | `ENRICH_WORKERS` | `8` | Parallel lookups. Each site's rate limit is respected anyway (TVmaze 2/s, TMDB 20/s, Cinemeta 5/s). |
 
+### Telegram, archive.org and peers (optional)
+Besides Usenet, nzbforge can index **public Telegram channels** (read without an account, fetched with your own),
+ask **archive.org** for films when Radarr searches, and **share** what it found with other nzbforge installs:
+names and pointers, never files. These releases are on a second Newznab endpoint, `/direct/api`, and nzbforge
+fetches them itself as an SABnzbd look-alike at `/sabnzbd/api`. Idea and approach from [tgarr](https://tgarr.me/).
+
+| Option | Default | What it does |
+|---|---|---|
+| `TELEGRAM_CHANNELS` | – | Public channels to read (or add them in the Admin tab). |
+| `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` / `TELEGRAM_SESSION` | – | Your own Telegram login, only to fetch files: `python -m app.cli telegram-login`. |
+| `ARCHIVE_ORG` | `0` | `1`: film searches on `/direct/api` also ask archive.org. |
+| `SHARE` | `0` | `1`: other installs with an API key may pull what this one found. |
+| `PEERS` | – | `https://host:port#API_KEY,...`: installs to pull from. |
+| `DIRECT_DIR` | `/data/downloads` | Where Telegram/archive.org files go; must be reachable by Sonarr/Radarr. |
+
+Setup and all settings: [docs/sources.md](docs/sources.md).
+
 ### Send to downloader (NZBGet / SABnzbd)
 Shows a **Send** button in the spot list and spot view.
 
