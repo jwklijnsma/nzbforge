@@ -1,5 +1,7 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
 sqlalchemy>=2.0
+# Telegram: fetching files with your own account (telegram.py); reading channels needs nothing
+telethon>=1.36
 # for Postgres instead of SQLite (recommended past ~100k releases):
 # psycopg[binary]>=3.1

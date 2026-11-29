@@ -1,6 +1,8 @@
 """python -m app.cli add-group alt.binaries.example
                   | import-groups [PATTERN] [--min-articles N]   (default: alt.binaries.* with >= 1 article)
-                  | create-user NAME [--admin] | list"""
+                  | create-user NAME [--admin] | list
+                  | telegram-login              (prints TELEGRAM_SESSION for fetching from Telegram)
+                  | telegram-add CHANNEL | telegram-crawl"""
 import secrets
 import sys
 
@@ -40,6 +42,24 @@ def main():
             db.add(User(username=rest[0], api_key=key, is_admin="--admin" in rest))
             db.commit()
             print(f"{rest[0]} API key: {key}")
+        elif cmd == "telegram-login":
+            from .telegram import login
+            login()
+        elif cmd == "telegram-add" and rest:
+            from .models import TelegramChannel
+            from .telegram import NAME_RX
+            name = rest[0].lstrip("@").rsplit("/", 1)[-1]
+            if not NAME_RX.match(name):
+                sys.exit(f"not a public channel name: {rest[0]}")
+            db.add(TelegramChannel(name=name))
+            db.commit()
+            print("added @" + name)
+        elif cmd == "telegram-crawl":
+            import logging
+
+            from .telegram import crawl_all
+            logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+            print(crawl_all(db), "new releases")
         elif cmd == "list":
             for g in db.scalars(select(Group)):
                 print("group", g.name, g.last_article)

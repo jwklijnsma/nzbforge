@@ -29,7 +29,7 @@ def error_xml(code: int, desc: str) -> str:
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<error code="{code}" description={quoteattr(desc)}/>'
 
 
-def caps_xml(base: str) -> str:
+def caps_xml(base: str, title: str = TITLE) -> str:
     cats = "".join(
         f'<category id="{pid}" name="{pname}">'
         + "".join(f'<subcat id="{sid}" name="{sn}"/>' for sid, sn in subs.items())
@@ -38,7 +38,7 @@ def caps_xml(base: str) -> str:
     )
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n<caps>'
-        f'<server version="0.1" title="{TITLE}" strapline="" email="" url={quoteattr(base)}/>'
+        f'<server version="0.1" title={quoteattr(title)} strapline="" email="" url={quoteattr(base)}/>'
         '<limits max="100" default="50"/>'
         '<registration available="no" open="no"/>'
         "<searching>"
@@ -85,9 +85,17 @@ def _conditions(db, q, cat, season, ep, maxage, tvdbid=None, imdbid=None, tmdbid
     return conds
 
 
+DIRECT = ("telegram", "archive")  # fetched by nzbforge itself: only on /direct/api
+
+
+def origin_cond(direct=False):
+    """Usenet releases (an NZB for your downloader) or the ones nzbforge fetches itself."""
+    return Release.origin.in_(DIRECT) if direct else or_(Release.origin.is_(None), Release.origin.notin_(DIRECT))
+
+
 def search(db, q=None, cat=None, season=None, ep=None, maxage=None, limit=50, offset=0,
-           tvdbid=None, imdbid=None, tmdbid=None):
-    conds = _conditions(db, q, cat, season, ep, maxage, tvdbid, imdbid, tmdbid)
+           tvdbid=None, imdbid=None, tmdbid=None, direct=False):
+    conds = _conditions(db, q, cat, season, ep, maxage, tvdbid, imdbid, tmdbid) + [origin_cond(direct)]
     total = db.scalar(select(func.count()).select_from(Release).where(*conds)) or 0
     rows = db.scalars(
         select(Release).where(*conds).order_by(Release.posted.desc()).limit(limit).offset(offset)
@@ -95,8 +103,8 @@ def search(db, q=None, cat=None, season=None, ep=None, maxage=None, limit=50, of
     return rows, total
 
 
-def _item(r, base, apikey) -> str:
-    link = f"{base}/api?t=get&id={r.guid}&apikey={apikey}"
+def _item(r, base, apikey, path="/api") -> str:
+    link = f"{base}{path}?t=get&id={r.guid}&apikey={apikey}"
     pub = format_datetime(r.posted.replace(tzinfo=timezone.utc))
     parent = r.category - r.category % 1000
     attrs = [("category", parent)] + ([("category", r.category)] if r.category != parent else [])
@@ -130,13 +138,13 @@ def _item(r, base, apikey) -> str:
     )
 
 
-def rss_xml(rows, total, offset, base, apikey) -> str:
+def rss_xml(rows, total, offset, base, apikey, path="/api") -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" '
         'xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">'
         f"<channel><title>{TITLE}</title><description>{TITLE} feed</description>"
         f'<newznab:response offset="{offset}" total="{total}"/>'
-        + "".join(_item(r, base, apikey) for r in rows)
+        + "".join(_item(r, base, apikey, path) for r in rows)
         + "</channel></rss>"
     )

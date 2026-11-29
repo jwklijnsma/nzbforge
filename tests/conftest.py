@@ -17,6 +17,7 @@ os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["ADMIN_KEY"] = ADMIN_KEY
 os.environ.pop("NNTP_HOST", None)
 os.environ["SCANNER"] = "0"
+os.environ["SOURCES"] = "0"  # no Telegram/peer loop or fetch worker in the background; tests drive them
 
 from app import scanner as _scanner  # noqa: E402  (after the env above)
 

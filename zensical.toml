@@ -27,6 +27,7 @@ nav = [
     { "Pulling groups" = "pulling.md" },
     { "Spotweb-style interface" = "spotweb.md" },
     { "Release information" = "release-info.md" },
+    { "Telegram, archive.org, peers" = "sources.md" },
   ] },
   { "Reference" = [
     { "How it works" = "how-it-works.md" },
