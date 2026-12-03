@@ -38,6 +38,29 @@ INITIAL = int(os.getenv("INITIAL_ARTICLES", "200000"))
 INTERVAL = int(os.getenv("SCAN_INTERVAL", "300"))
 MIN_COMPLETION = float(os.getenv("MIN_COMPLETION", "0.90"))
 EXPIRE_DAYS = int(os.getenv("EXPIRE_DAYS", "3"))
+# Group filters, like the default group lists of newznab-style indexers: don't spend hours backfilling
+# groups that are dead or carry no binaries.
+SKIP_STALE_DAYS = int(os.getenv("SKIP_STALE_DAYS", "30"))      # 0 = off
+SKIP_JUNK_AFTER = int(os.getenv("SKIP_JUNK_AFTER", "50000"))   # 0 = off
+SKIP_JUNK_RATIO = float(os.getenv("SKIP_JUNK_RATIO", "0.01"))
+SKIPPED = "Skipped: "  # last_error prefix of groups switched off by these filters
+
+# The busy binary groups most indexers start with. Only the ones your provider carries are added.
+POPULAR = (
+    "alt.binaries.anime", "alt.binaries.ath", "alt.binaries.audiobooks", "alt.binaries.b4e", "alt.binaries.bloaf",
+    "alt.binaries.blu-ray", "alt.binaries.bluray", "alt.binaries.boneless", "alt.binaries.cd.image",
+    "alt.binaries.cores", "alt.binaries.dc", "alt.binaries.documentaries", "alt.binaries.dvd", "alt.binaries.dvdr",
+    "alt.binaries.e-book", "alt.binaries.e-book.flood", "alt.binaries.e-book.technical", "alt.binaries.ebook",
+    "alt.binaries.etc", "alt.binaries.frogs", "alt.binaries.games", "alt.binaries.ghosts", "alt.binaries.hdtv",
+    "alt.binaries.hdtv.x264", "alt.binaries.highspeed", "alt.binaries.inner-sanctum", "alt.binaries.misc",
+    "alt.binaries.mom", "alt.binaries.moovee", "alt.binaries.movies.divx", "alt.binaries.movies.x264",
+    "alt.binaries.movies.xvid", "alt.binaries.mp3", "alt.binaries.mp3.audiobooks", "alt.binaries.multimedia",
+    "alt.binaries.multimedia.anime", "alt.binaries.multimedia.anime.highspeed", "alt.binaries.multimedia.documentaries",
+    "alt.binaries.music.flac", "alt.binaries.nl", "alt.binaries.sounds.flac", "alt.binaries.sounds.lossless",
+    "alt.binaries.sounds.mp3", "alt.binaries.sounds.mp3.complete_cd", "alt.binaries.teevee", "alt.binaries.town",
+    "alt.binaries.tun", "alt.binaries.tv", "alt.binaries.u-4all", "alt.binaries.usenet-space-cowboys",
+    "alt.binaries.warez", "alt.binaries.welovehelix", "alt.binaries.x264",
+)
 NFO_PER_PASS = int(os.getenv("NFO_PER_PASS", "100"))
 CONNECTIONS = max(1, int(os.getenv("NNTP_CONNECTIONS", "8")))       # parallel connections for XOVER/BODY
 COMPRESS = os.getenv("NNTP_COMPRESS", "1") == "1"                    # XFEATURE COMPRESS GZIP when offered
@@ -428,13 +451,16 @@ class Pool:
     def group(self, name):
         return self.group_info(name).result()
 
-    def group_info(self, name):
-        """Future for (first, last) of a group; the connection stays in that group for the XOVERs."""
+    def group_info(self, name, newest=False):
+        """Future for (first, last) of a group, or (first, last, date of the newest post) with newest=True;
+        the connection stays in that group for the XOVERs."""
         def run(c):
             c.current_group = None
-            out = c.group(name)
+            first, last = c.group(name)
             c.current_group = name
-            return out
+            if not newest:
+                return first, last
+            return first, last, _newest_date(c, first, last)
         return self.submit(run)
 
     def xover(self, group, a, b):
@@ -652,14 +678,21 @@ def fetch_nfos(pool, db, limit=NFO_PER_PASS):
     return done
 
 
-def import_groups(db, nntp, pattern="alt.binaries.*", min_articles=1):
-    """Add every group on the provider matching pattern (with >= min_articles). Returns (added, matched)."""
+def import_groups(db, nntp, pattern="alt.binaries.*", min_articles=1, only=False):
+    """Add every group on the provider matching pattern (with >= min_articles). Returns (added, matched).
+
+    pattern "popular": the POPULAR list. only=True: switch off every other group (nothing is deleted)."""
+    popular = pattern == "popular"
     have = set(db.scalars(select(Group.name)))
     matched = added = 0
-    for name, first, last, flag in nntp.list_active(pattern):
+    keep = set()
+    for name, first, last, flag in nntp.list_active("alt.binaries.*" if popular else pattern):
+        if popular and name not in POPULAR:
+            continue
         if flag.startswith(("=", "x")) or last - first + 1 < min_articles:
             continue  # aliases, removed groups, (almost) empty groups
         matched += 1
+        keep.add(name)
         with _lock:
             STATUS["import"]["matched"] = matched
             STATUS["import"]["added"] = added
@@ -667,8 +700,36 @@ def import_groups(db, nntp, pattern="alt.binaries.*", min_articles=1):
             db.add(Group(name=name, server_first=first, server_last=last))
             have.add(name)
             added += 1
+    if only and keep:
+        for g in db.scalars(select(Group)).all():
+            if g.name in keep:
+                if not g.active and (g.last_error or "").startswith(SKIPPED):
+                    continue  # switched off as dead/junk: leave it off
+                g.active = True
+            else:
+                g.active = False
     db.commit()
     return added, matched
+
+
+def _newest_date(conn, first, last):
+    """Date of the newest post still on the server (looks at the last few articles), or None."""
+    if last < first or last <= 0:
+        return None
+    try:
+        for line in reversed(conn.xover(max(first, last - 20), last)):
+            f = line.split("\t")
+            if len(f) > 3 and f[3].strip():
+                return parse_date(f[3])
+    except RuntimeError:  # e.g. 423 no articles in that range
+        pass
+    return None
+
+
+def _skip(g, reason):
+    g.active = False
+    g.last_error = (SKIPPED + reason)[:255]
+    log.info("%s: switched off (%s)", g.name, reason)
 
 
 def _xover_parsed(conn, a, b):
@@ -730,16 +791,22 @@ def scan_groups(pool, db, groups, done=None, tick=None):
     def open_jobs():
         while len(jobs) < len(groups) and len(jobs) < sub + lookahead:
             g = groups[len(jobs)]
-            jobs.append(_Job(g, pool.group_info(g.name)))
+            jobs.append(_Job(g, pool.group_info(g.name, newest=bool(SKIP_STALE_DAYS) and not g.last_article)))
 
     def plan(job):
         g = job.g
         try:
-            first, last = job.info.result()
+            first, last, *newest = job.info.result()
         except (RuntimeError, OSError, EOFError) as e:
             job.error, job.ranges = e, deque()
             return
         g.server_first, g.server_last, g.last_error = first, last, None
+        if newest and newest[0]:
+            g.newest_post = newest[0]
+            if newest[0] < datetime.utcnow() - timedelta(days=SKIP_STALE_DAYS):
+                _skip(g, f"no new posts since {newest[0]:%Y-%m-%d} (SKIP_STALE_DAYS={SKIP_STALE_DAYS})")
+                job.ranges = deque()  # never pulled, and nothing recent to pull
+                return
         if last < first or last == 0:
             job.ranges = deque()  # empty group
             return
@@ -807,6 +874,13 @@ def scan_groups(pool, db, groups, done=None, tick=None):
             job.headers += count
             total += count
             job.g.last_article = y
+            g = job.g
+            g.headers_seen = (g.headers_seen or 0) + count
+            g.binaries_seen = (g.binaries_seen or 0) + len(parsed)
+            if SKIP_JUNK_AFTER and g.headers_seen >= SKIP_JUNK_AFTER \
+                    and g.binaries_seen < SKIP_JUNK_RATIO * g.headers_seen:
+                _skip(g, f"{g.binaries_seen:,} binary posts in {g.headers_seen:,} headers (SKIP_JUNK_RATIO={SKIP_JUNK_RATIO})")
+                job.ranges.clear()  # its batches still in flight are saved; nothing new is asked
             db.commit()  # headers and the new position in one transaction
             rate = total / max(0.001, time.monotonic() - t0)
             with _lock:
@@ -987,7 +1061,7 @@ def request_pull(groups=None):
     threading.Thread(target=once, name="scanner-once", daemon=True).start()
 
 
-def start_import(pattern="alt.binaries.*", min_articles=1):
+def start_import(pattern="alt.binaries.*", min_articles=1, only=False):
     """Run import_groups() in the background; progress in STATUS['import']."""
     with _lock:
         if STATUS["import"]["state"] == "running":
@@ -1000,7 +1074,7 @@ def start_import(pattern="alt.binaries.*", min_articles=1):
             nntp = NNTP(HOST, PORT, USER, PASS, USE_SSL)
             try:
                 with SessionLocal() as db:
-                    added, matched = import_groups(db, nntp, pattern, min_articles)
+                    added, matched = import_groups(db, nntp, pattern, min_articles, only)
             finally:
                 nntp.close()
             _set("import", state="done", added=added, matched=matched)

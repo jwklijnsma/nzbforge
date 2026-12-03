@@ -76,6 +76,9 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `MIN_COMPLETION` | `0.90` | A post becomes a release when it is complete, or at least this complete (0-1) and has had no new parts for 2 hours. |
 | `EXPIRE_DAYS` | `3` | Unfinished posts older than this are dropped. |
 | `NFO_PER_PASS` | `100` | NFO files downloaded per processing round. |
+| `SKIP_STALE_DAYS` | `30` | A group that was never pulled and has had no new post in this many days is switched off instead of backfilled (*Skipped* in the group list). `0` = off. |
+| `SKIP_JUNK_AFTER` | `50000` | After this many headers of a group, it is switched off when fewer than `SKIP_JUNK_RATIO` of them are binary posts (talk, spam, subjects nzbforge can't read). `0` = off. |
+| `SKIP_JUNK_RATIO` | `0.01` | Share of binary posts below which a group counts as junk (1%). |
 
 ### Metadata (posters, descriptions, genres, ratings)
 | Option | Default | What it does |
@@ -130,7 +133,7 @@ Run inside the container with `podman exec nzbforge python -m app.cli ...`, or f
 | Command | What it does |
 |---|---|
 | `add-group alt.binaries.example` | Add one group. |
-| `import-groups [PATTERN] [--min-articles N]` | Add every group on your provider matching the pattern (default `alt.binaries.*`, at least 1 article). |
+| `import-groups [PATTERN] [--min-articles N] [--only]` | Add every group on your provider matching the pattern (default `alt.binaries.*`, at least 1 article). Pattern `popular`: the busy binary groups most indexers start with. `--only`: switch off every other group (nothing is deleted). |
 | `create-user NAME [--admin]` | Create a user with its own API key (e.g. one per Sonarr/Radarr). |
 | `list` | Show groups and users with their API keys. |
 | `python -m app.scanner` | Run the scanner on its own (use `SCANNER=0` for uvicorn then). |

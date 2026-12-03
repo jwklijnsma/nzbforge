@@ -22,6 +22,11 @@ class Group(Base):
     server_last: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     scanned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # For the dead/junk group checks (scanner.py): date of the newest post, headers read and how many of
+    # them were binary posts (a yEnc file subject).
+    newest_post: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    headers_seen: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    binaries_seen: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class Collection(Base):

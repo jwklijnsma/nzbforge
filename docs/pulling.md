@@ -6,7 +6,14 @@
   While a pull runs you see the current group, a bar for its headers and one for all groups; a small progress pill in the
   top bar shows it from any page.
 - **Import all from provider** runs in the background (pattern + minimum articles) with its own progress.
+- **Add popular groups** adds the busy binary groups most indexers start with (about 50, only the ones your
+  provider carries). **Popular groups only** does the same and switches off every other group; nothing is deleted,
+  and you can switch any group on again. Pulling 50 good groups is far faster than thousands of mostly dead ones.
+- Groups are switched off by themselves when they are not worth pulling, shown as *Skipped* with the reason:
+  a group never pulled whose newest post is older than `SKIP_STALE_DAYS` (30) days is not backfilled at all, and a
+  group where fewer than 1% of the first `SKIP_JUNK_AFTER` (50,000) headers are binary posts is stopped. Switching
+  such a group on by hand starts its count over.
 - Per group: on/off (only active groups are pulled automatically), headers still to pull, last pulled, last error,
-  and Remove. Filter by name or show only active / off / groups with errors.
+  and Remove. Filter by name or show only active / off / skipped / groups with errors.
 - API: `POST /web/pull` `{"groups": [...]}` (empty = all active), `GET /web/jobs` (live status),
   `PATCH/DELETE /web/groups/{name}`, `POST /web/groups/import` (now returns 202 and runs in the background).
