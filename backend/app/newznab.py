@@ -3,7 +3,9 @@ from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from xml.sax.saxutils import escape, quoteattr
 import re
+import time
 from sqlalchemy import select, func, or_, and_
+from . import fts
 from .models import Release
 from .parse import searchname
 
@@ -68,14 +70,21 @@ def _conditions(db, q, cat, season, ep, maxage, tvdbid=None, imdbid=None, tmdbid
     digits = re.sub(r"\D", "", str(imdbid or ""))
     if digits:
         conds.append(_id_cond(db, Release.imdbid, f"tt{digits.zfill(7)}"))
-    for term in (q or "").lower().replace("%", " ").replace("_", " ").split():
-        conds.append(Release.searchname.like(f"%{term}%"))
+    if (q or "").strip():
+        if fts.usable(db) and fts.match_query(q):
+            conds.append(Release.id.in_(fts.ids_matching(q)))  # word index: milliseconds, not a full scan
+        else:
+            for term in (q or "").lower().replace("%", " ").replace("_", " ").split():
+                conds.append(Release.searchname.like(f"%{term}%"))
     ids = [int(c) for c in (cat or "").split(",") if c.strip().isdigit()]
     if ids:
-        conds.append(or_(*[
-            Release.category.between(c, c + 999) if c % 1000 == 0 else Release.category == c
-            for c in ids
-        ]))
+        # A category holding a big share of all releases (e.g. Other) is better read in date order, stopping
+        # after one page, than through the category index followed by sorting it all: "category + 0" tells
+        # the database not to use that index.
+        counts = category_counts(db)
+        share = sum(n for c, n in counts.items() if any(i <= c < i + 1000 if i % 1000 == 0 else c == i for i in ids))
+        col = Release.category + 0 if share > 0.2 * max(1, sum(counts.values())) else Release.category
+        conds.append(or_(*[col.between(c, c + 999) if c % 1000 == 0 else col == c for c in ids]))
     if season and str(season).isdigit():
         conds.append(Release.season == int(season))
     if ep and str(ep).isdigit():
@@ -85,10 +94,40 @@ def _conditions(db, q, cat, season, ep, maxage, tvdbid=None, imdbid=None, tmdbid
     return conds
 
 
+COUNT_CAP = 10_000
+_cache = {}
+
+
+def cached(key, fn, seconds=60):
+    """fn() at most once per `seconds` (counts over millions of releases take about a second)."""
+    now = time.monotonic()
+    hit = _cache.get(key)
+    if hit and now - hit[0] < seconds:
+        return hit[1]
+    value = fn()
+    _cache[key] = (now, value)
+    return value
+
+
+def category_counts(db):
+    def run():
+        return dict(db.execute(select(Release.category, func.count()).group_by(Release.category)).all())
+    return cached("categories", run) if db.get_bind() is fts.engine else run()
+
+
+def count(db, conds):
+    """(matches, more): exact up to COUNT_CAP, then (COUNT_CAP, True). No conditions: the cached total."""
+    if not conds:
+        return sum(category_counts(db).values()), False
+    inner = select(Release.id).where(*conds).limit(COUNT_CAP + 1).subquery()
+    n = db.scalar(select(func.count()).select_from(inner)) or 0
+    return min(n, COUNT_CAP), n > COUNT_CAP
+
+
 def search(db, q=None, cat=None, season=None, ep=None, maxage=None, limit=50, offset=0,
            tvdbid=None, imdbid=None, tmdbid=None):
     conds = _conditions(db, q, cat, season, ep, maxage, tvdbid, imdbid, tmdbid)
-    total = db.scalar(select(func.count()).select_from(Release).where(*conds)) or 0
+    total, _ = count(db, conds)
     rows = db.scalars(
         select(Release).where(*conds).order_by(Release.posted.desc()).limit(limit).offset(offset)
     ).all()
