@@ -14,7 +14,7 @@ from sqlalchemy import func, or_, select
 from . import newznab as nz
 from . import downloader, scanner
 from .db import SessionLocal, init_db
-from .models import Collection, Group, Release, User
+from .models import Collection, CollectionChunk, Group, Release, User
 from .nzb import build_nzb
 
 
@@ -257,6 +257,10 @@ def set_group_active(name: str, body: GroupPatch, admin: User = Depends(admin_us
     g = db.scalar(select(Group).where(Group.name == name))
     if not g:
         raise HTTPException(404, "No such group")
+    if body.active and not g.active:  # switched on by hand: forget why it was switched off
+        g.headers_seen = g.binaries_seen = None
+        if (g.last_error or "").startswith(scanner.SKIPPED):
+            g.last_error = None
     g.active = body.active
     db.commit()
     return _group(g)
@@ -267,6 +271,8 @@ def delete_group(name: str, admin: User = Depends(admin_user), db=Depends(get_db
     g = db.scalar(select(Group).where(Group.name == name))
     if not g:
         raise HTTPException(404, "No such group")
+    db.execute(CollectionChunk.__table__.delete().where(CollectionChunk.collection_id.in_(
+        select(Collection.id).where(Collection.group_id == g.id))))
     db.execute(Collection.__table__.delete().where(Collection.group_id == g.id))
     db.delete(g)
     db.commit()
@@ -274,8 +280,9 @@ def delete_group(name: str, admin: User = Depends(admin_user), db=Depends(get_db
 
 
 class GroupImport(BaseModel):
-    pattern: str = "alt.binaries.*"
+    pattern: str = "alt.binaries.*"   # or "popular": the busy groups most indexers start with
     min_articles: int = 1
+    only: bool = False                # switch off every group not matched (nothing is deleted)
 
 
 @app.post("/web/groups/import", status_code=202)
@@ -283,7 +290,7 @@ def import_groups(body: GroupImport, admin: User = Depends(admin_user)):
     """Starts the import in the background; follow it with GET /web/jobs."""
     if not scanner.HOST:
         raise HTTPException(400, "NNTP_HOST is not set")
-    if not scanner.start_import(body.pattern.strip() or "*", max(0, body.min_articles)):
+    if not scanner.start_import(body.pattern.strip() or "*", max(0, body.min_articles), body.only):
         raise HTTPException(409, "An import is already running")
     return scanner.status()["import"]
 

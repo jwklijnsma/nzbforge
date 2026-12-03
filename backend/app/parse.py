@@ -1,4 +1,5 @@
 """Subject parsing + release classification (no dependencies, easy to test)."""
+import functools
 import re
 
 FILE_RE = re.compile(r'"(?P<file>[^"]+)"\s*yEnc\s*\((?P<n>\d+)/(?P<t>\d+)\)', re.I)
@@ -19,12 +20,17 @@ def _strip_ext(name: str) -> str:
     return name
 
 
+@functools.lru_cache(maxsize=1 << 16)  # every part of a file has the same name
+def _base_of(file: str) -> str:
+    return _strip_ext(_strip_ext(file)).strip(" .-_")
+
+
 def parse_subject(subject: str):
     m = FILE_RE.search(subject)
     if not m or int(m["t"]) == 0:
         return None
-    sm = SET_RE.search(subject[: m.start()])
-    base = _strip_ext(_strip_ext(m["file"])).strip(" .-_")
+    sm = SET_RE.search(subject, 0, m.start())
+    base = _base_of(m["file"])
     if not base:
         return None
     return {

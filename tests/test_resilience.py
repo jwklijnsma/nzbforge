@@ -150,6 +150,63 @@ def test_ingest_bulk_new_and_existing_collections(client):
         cols = {c.base: c for c in db.query(Collection).filter_by(group_id=g.id)}
         assert len(cols) == 2
         a = next(c for b, c in cols.items() if b.startswith("Bulk.A"))
-        assert sum(len(f["parts"]) for f in a.data.values()) == 20
+        assert sum(len(f["parts"]) for f in scanner.collection_data(db, a).values()) == 20
+        assert a.have == 20 and len(a.data) and db.query(scanner.CollectionChunk).filter_by(collection_id=a.id).count() == 1
         db.query(Collection).filter_by(group_id=g.id).delete()
         db.commit()
+
+
+def test_big_upload_over_many_batches_becomes_one_complete_release(client):
+    """Parts arriving over many batches end up in one release with every segment, in order."""
+    with SessionLocal() as db:
+        g = Group(name="alt.binaries.chunks")
+        db.add(g)
+        db.commit()
+        old = "Mon, 23 Nov 2026 20:00:00 +0000"
+
+        def lines(parts):
+            return [f'{n}\t[{n % 3 + 1}/3] - "Big.Upload.2024.1080p.part{n % 3 + 1}.rar" yEnc ({n // 3 + 1}/10)\t'
+                    f"p@x\t{old}\t<{n}@x>\t\t100\t1" for n in parts]
+
+        for a in range(0, 30, 4):  # 8 batches, each adding a few parts to the same collection
+            scanner.ingest(db, g, lines(range(a, min(a + 4, 30))))
+        col = db.query(Collection).filter_by(group_id=g.id).one()
+        assert col.have == 30 and col.files == {f"Big.Upload.2024.1080p.part{i}.rar": 10 for i in (1, 2, 3)}
+        assert scanner.finalize(db) >= 1
+        rel = db.query(scanner.Release).filter_by(name="Big.Upload.2024.1080p", group_name=g.name).one()
+        assert [len(f["parts"]) for f in rel.files_data] == [10, 10, 10]
+        assert [p[0] for p in rel.files_data[0]["parts"]] == list(range(1, 11))
+        assert db.query(Collection).filter_by(group_id=g.id).count() == 0
+        assert db.query(scanner.CollectionChunk).count() == 0  # chunks went with the collection
+        rel.enriched_at, rel.genres = scanner.datetime.utcnow(), ""
+        db.commit()
+
+
+def test_collection_from_before_counters_is_upgraded(client):
+    with SessionLocal() as db:
+        g = Group(name="alt.binaries.legacy")
+        db.add(g)
+        db.commit()
+        when = scanner.datetime(2026, 11, 20)
+        db.add(Collection(group_id=g.id, poster="p@x", base="Legacy.Show.S01E01.720p", set_total=None, posted=when,
+                          updated=when, data={"Legacy.Show.S01E01.720p.mkv": {"total": 2, "parts": {"1": ["<1@x>", 5]}}}))
+        db.commit()
+        scanner.ingest(db, g, [f'2\t"Legacy.Show.S01E01.720p.mkv" yEnc (2/2)\tp@x\tFri, 20 Nov 2026 00:00:00 +0000'
+                               f"\t<2@x>\t\t5\t1"])
+        col = db.query(Collection).filter_by(group_id=g.id).one()
+        assert col.have == 2 and col.files == {"Legacy.Show.S01E01.720p.mkv": 2}
+        assert scanner.finalize(db) >= 1
+        rel = db.query(scanner.Release).filter_by(group_name=g.name).one()
+        assert [p[1] for p in rel.files_data[0]["parts"]] == ["<1@x>", "<2@x>"]
+        rel.enriched_at, rel.genres = scanner.datetime.utcnow(), ""  # keep it out of the metadata tests
+        db.commit()
+
+
+def test_fast_date_parser_matches_email_parser():
+    from email.utils import parsedate_to_datetime
+    from datetime import timezone
+    for s in ("Mon, 23 Nov 2026 20:00:00 +0000", "Mon, 23 Nov 2026 21:30:05 +0130", "23 Nov 2026 20:00:00 GMT",
+              "Tue, 1 Dec 2026 01:02:03 -0500", "Mon, 23 Nov 2026 20:00 +0000", "Mon, 23 Nov 2026 20:00:00 CET",
+              "1 jan 2026 00:00:00 +0000"):
+        d = parsedate_to_datetime(s)
+        assert scanner.parse_date(s) == (d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo else d), s

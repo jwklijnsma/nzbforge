@@ -1,5 +1,7 @@
 """python -m app.cli add-group alt.binaries.example
-                  | import-groups [PATTERN] [--min-articles N]   (default: alt.binaries.* with >= 1 article)
+                  | import-groups [PATTERN|popular] [--min-articles N] [--only]
+                                       (default: alt.binaries.* with >= 1 article; popular: the busy groups;
+                                        --only: switch off every other group)
                   | create-user NAME [--admin] | list"""
 import secrets
 import sys
@@ -26,15 +28,18 @@ def main():
                 i = rest.index("--min-articles")
                 minimum = int(rest[i + 1])
                 rest = rest[:i] + rest[i + 2:]
+            only = "--only" in rest
+            rest = [r for r in rest if r != "--only"]
             pattern = rest[0] if rest else "alt.binaries.*"
             if not HOST:
                 sys.exit("NNTP_HOST is not set")
             nntp = NNTP(HOST, PORT, USER, PASS, USE_SSL)
             try:
-                added, matched = import_groups(db, nntp, pattern, minimum)
+                added, matched = import_groups(db, nntp, pattern, minimum, only)
             finally:
                 nntp.close()
-            print(f"{matched} groups match {pattern!r}, {added} new added")
+            print(f"{matched} groups match {pattern!r}, {added} new added"
+                  + (", every other group switched off" if only and matched else ""))
         elif cmd == "create-user" and rest:
             key = secrets.token_hex(16)
             db.add(User(username=rest[0], api_key=key, is_admin="--admin" in rest))

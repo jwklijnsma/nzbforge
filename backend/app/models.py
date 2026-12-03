@@ -22,6 +22,11 @@ class Group(Base):
     server_last: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     scanned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # For the dead/junk group checks (scanner.py): date of the newest post, headers read and how many of
+    # them were binary posts (a yEnc file subject).
+    newest_post: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    headers_seen: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    binaries_seen: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class Collection(Base):
@@ -35,8 +40,20 @@ class Collection(Base):
     set_total: Mapped[int | None] = mapped_column(nullable=True)
     posted: Mapped[datetime] = mapped_column(DateTime)
     updated: Mapped[datetime] = mapped_column(DateTime, index=True)  # newest article date
-    # {filename: {"total": N, "parts": {"1": [msgid, bytes], ...}}}
+    # Parts from the batch that created it: {filename: {"total": N, "parts": {"1": [msgid, bytes], ...}}}.
+    # Later batches append a CollectionChunk instead of rewriting this (which grew with every batch).
     data: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Small running totals, so deciding "is it complete?" never loads the part lists.
+    files: Mapped[dict | None] = mapped_column(JSON, nullable=True)   # {filename: parts total}
+    have: Mapped[int | None] = mapped_column(nullable=True)           # parts seen (data + chunks)
+
+
+class CollectionChunk(Base):
+    """Parts a later batch added to a collection: {filename: {part: [msgid, bytes]}}."""
+    __tablename__ = "collection_chunks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    collection_id: Mapped[int] = mapped_column(ForeignKey("collections.id", ondelete="CASCADE"), index=True)
+    parts: Mapped[dict] = mapped_column(JSON)
 
 
 class Release(Base):

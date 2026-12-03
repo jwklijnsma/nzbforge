@@ -4,6 +4,7 @@ Runs inside the web process by default (started from app.main, see SCANNER),
 or standalone with: python -m app.scanner
 """
 import fnmatch
+import functools
 import hashlib
 import logging
 import os
@@ -19,11 +20,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
-from sqlalchemy import insert, select
+from sqlalchemy import delete, insert, select
+from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
 
 from .db import SessionLocal, init_db
-from .models import Collection, Group, Release
+from .models import Collection, CollectionChunk, Group, Release
 from .enrich import enrich_pending
 from .parse import categorize, extract_title, file_exts, parse_subject, release_info, searchname
 
@@ -35,9 +37,35 @@ PASS = os.getenv("NNTP_PASS", "")
 USE_SSL = os.getenv("NNTP_SSL", "1") == "1"
 BATCH = int(os.getenv("SCAN_BATCH", "10000"))
 INITIAL = int(os.getenv("INITIAL_ARTICLES", "200000"))
+# Like Spotweb's "retrieve newer than": a group never pulled starts at its first article of this many days
+# ago (found by a binary search on article numbers). With INITIAL_ARTICLES as well, the nearer start wins.
+INITIAL_DAYS = float(os.getenv("INITIAL_DAYS", "0"))
 INTERVAL = int(os.getenv("SCAN_INTERVAL", "300"))
 MIN_COMPLETION = float(os.getenv("MIN_COMPLETION", "0.90"))
 EXPIRE_DAYS = int(os.getenv("EXPIRE_DAYS", "3"))
+# Group filters, like the default group lists of newznab-style indexers: don't spend hours backfilling
+# groups that are dead or carry no binaries.
+SKIP_STALE_DAYS = int(os.getenv("SKIP_STALE_DAYS", "30"))      # 0 = off
+SKIP_JUNK_AFTER = int(os.getenv("SKIP_JUNK_AFTER", "50000"))   # 0 = off
+SKIP_JUNK_RATIO = float(os.getenv("SKIP_JUNK_RATIO", "0.01"))
+SKIPPED = "Skipped: "  # last_error prefix of groups switched off by these filters
+
+# The busy binary groups most indexers start with. Only the ones your provider carries are added.
+POPULAR = (
+    "alt.binaries.anime", "alt.binaries.ath", "alt.binaries.audiobooks", "alt.binaries.b4e", "alt.binaries.bloaf",
+    "alt.binaries.blu-ray", "alt.binaries.bluray", "alt.binaries.boneless", "alt.binaries.cd.image",
+    "alt.binaries.cores", "alt.binaries.dc", "alt.binaries.documentaries", "alt.binaries.dvd", "alt.binaries.dvdr",
+    "alt.binaries.e-book", "alt.binaries.e-book.flood", "alt.binaries.e-book.technical", "alt.binaries.ebook",
+    "alt.binaries.etc", "alt.binaries.frogs", "alt.binaries.games", "alt.binaries.ghosts", "alt.binaries.hdtv",
+    "alt.binaries.hdtv.x264", "alt.binaries.highspeed", "alt.binaries.inner-sanctum", "alt.binaries.misc",
+    "alt.binaries.mom", "alt.binaries.moovee", "alt.binaries.movies.divx", "alt.binaries.movies.x264",
+    "alt.binaries.movies.xvid", "alt.binaries.mp3", "alt.binaries.mp3.audiobooks", "alt.binaries.multimedia",
+    "alt.binaries.multimedia.anime", "alt.binaries.multimedia.anime.highspeed", "alt.binaries.multimedia.documentaries",
+    "alt.binaries.music.flac", "alt.binaries.nl", "alt.binaries.sounds.flac", "alt.binaries.sounds.lossless",
+    "alt.binaries.sounds.mp3", "alt.binaries.sounds.mp3.complete_cd", "alt.binaries.teevee", "alt.binaries.town",
+    "alt.binaries.tun", "alt.binaries.tv", "alt.binaries.u-4all", "alt.binaries.usenet-space-cowboys",
+    "alt.binaries.warez", "alt.binaries.welovehelix", "alt.binaries.x264",
+)
 NFO_PER_PASS = int(os.getenv("NFO_PER_PASS", "100"))
 CONNECTIONS = max(1, int(os.getenv("NNTP_CONNECTIONS", "8")))       # parallel connections for XOVER/BODY
 COMPRESS = os.getenv("NNTP_COMPRESS", "1") == "1"                    # XFEATURE COMPRESS GZIP when offered
@@ -428,13 +456,20 @@ class Pool:
     def group(self, name):
         return self.group_info(name).result()
 
-    def group_info(self, name):
-        """Future for (first, last) of a group; the connection stays in that group for the XOVERs."""
+    def group_info(self, name, newest=False):
+        """Future for (first, last) of a group, or (first, last, date of the newest post) with newest=True;
+        the connection stays in that group for the XOVERs."""
         def run(c):
             c.current_group = None
-            out = c.group(name)
+            first, last = c.group(name)
             c.current_group = name
-            return out
+            if not newest:
+                return first, last
+            date = _newest_date(c, first, last)
+            start = None
+            if INITIAL_DAYS and date and date >= datetime.utcnow() - timedelta(days=SKIP_STALE_DAYS or 36500):
+                start = article_at(c, first, last, datetime.utcnow() - timedelta(days=INITIAL_DAYS))
+            return first, last, date, start
         return self.submit(run)
 
     def xover(self, group, a, b):
@@ -454,8 +489,29 @@ class Pool:
         for c in conns:
             c.close()
 
+_MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
+                                        "Nov", "Dec"), 1)}
+
+
+@functools.lru_cache(maxsize=1 << 16)  # parts of one post share their date to the second: mostly cache hits
 def parse_date(s):
+    """Overview date -> naive UTC. Fast path for the usual 'Mon, 23 Nov 2026 20:00:00 +0000'."""
     try:
+        p = s.split()
+        if p and p[0].endswith(","):
+            p = p[1:]
+        day, mon, year, hms = p[:4]
+        tz = p[4] if len(p) > 4 else "+0000"
+        hh, mm, *ss = hms.split(":")
+        d = datetime(int(year), _MONTHS[mon[:3].title()], int(day), int(hh), int(mm), int(ss[0]) if ss else 0)
+        if tz[0] in "+-" and len(tz) == 5 and tz[1:].isdigit():
+            off = timedelta(hours=int(tz[1:3]), minutes=int(tz[3:]))
+            return d - off if tz[0] == "+" else d + off
+        if tz.upper() in ("GMT", "UTC", "UT", "Z"):
+            return d
+    except (ValueError, KeyError, IndexError):
+        pass
+    try:  # anything unusual: the full RFC 2822 parser
         d = parsedate_to_datetime(s)
         return d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo else d
     except Exception:
@@ -481,32 +537,50 @@ def parse_overview(lines):
     return parsed
 
 
+def _counters(data):
+    """files/have for a collection that only has `data` (new ones, and rows from before the counters)."""
+    return {n: f["total"] for n, f in data.items()}, sum(len(f["parts"]) for f in data.values())
+
+
 def ingest(db, group, parsed, commit=True):
     """Store parsed headers (see parse_overview; raw XOVER lines are parsed here too).
 
-    Existing collections are updated through the ORM; new ones (most of them in obfuscated groups,
-    where nearly every post is its own collection) go in with one bulk INSERT.
+    New collections go in with one bulk INSERT. For existing ones only the new parts are written (one
+    small CollectionChunk row per collection per batch) plus their counters; their part lists are never
+    read back here. Before, every batch loaded and rewrote each touched collection's whole part list,
+    so a big upload spread over many batches got slower with every batch.
     """
     if parsed and isinstance(parsed[0], str):
         parsed = parse_overview(parsed)
-    # one query for every collection this batch touches (instead of one per post)
+    # one query for every collection this batch touches (instead of one per post), without part lists
     cache = {}
     bases = list({p[5] for p in parsed})
     for i in range(0, len(bases), 500):
-        for col in db.scalars(select(Collection).where(Collection.group_id == group.id,
-                                                       Collection.base.in_(bases[i:i + 500]))):
+        for col in db.scalars(select(Collection).options(defer(Collection.data))
+                              .where(Collection.group_id == group.id, Collection.base.in_(bases[i:i + 500]))):
             cache[(col.poster, col.base)] = col
-    touched, new = {}, {}
+    added, new = {}, {}  # added: collection id -> {file: {part: [msgid, bytes]}}
+    acc = {}  # collection id -> [col, new files, set_total, newest, oldest]: written once per batch
     for info, poster, msgid, when, nbytes, base in parsed:
         key = (poster, base)
         col = cache.get(key)
         if col is not None:
-            touched[id(col)] = col
-            entry = col.data.setdefault(info["file"], {"total": info["parts_total"], "parts": {}})
-            entry["parts"][str(info["part"])] = [msgid, nbytes]
-            col.set_total = col.set_total or info["set_total"]
-            col.updated = max(col.updated, when)
-            col.posted = min(col.posted, when)
+            a = acc.get(col.id)
+            if a is None:
+                if col.have is None:  # from before the counters: count its stored parts once
+                    col.files, col.have = _counters(col.data)
+                a = acc[col.id] = [col, {}, col.set_total, col.updated, col.posted, 0]
+            parts = added.setdefault(col.id, {}).setdefault(info["file"], {})
+            if str(info["part"]) not in parts:
+                parts[str(info["part"])] = [msgid, nbytes]
+                a[5] += 1
+            if info["file"] not in col.files:
+                a[1][info["file"]] = info["parts_total"]
+            a[2] = a[2] or info["set_total"]
+            if when > a[3]:
+                a[3] = when
+            if when < a[4]:
+                a[4] = when
             continue
         row = new.get(key)
         if row is None:
@@ -517,30 +591,60 @@ def ingest(db, group, parsed, commit=True):
         row["set_total"] = row["set_total"] or info["set_total"]
         row["updated"] = max(row["updated"], when)
         row["posted"] = min(row["posted"], when)
-    for col in touched.values():
-        flag_modified(col, "data")
+    for col, files, set_total, newest, oldest, have in acc.values():
+        if files:
+            col.files = {**col.files, **files}
+        col.have += have
+        col.set_total, col.updated, col.posted = set_total, newest, oldest
+    db.flush()
+    if added:
+        chunks = [{"collection_id": cid, "parts": parts} for cid, parts in added.items()]
+        for i in range(0, len(chunks), 2000):
+            db.execute(insert(CollectionChunk), chunks[i:i + 2000])
     if new:
-        db.flush()
         rows = list(new.values())
+        for r in rows:
+            r["files"], r["have"] = _counters(r["data"])
         for i in range(0, len(rows), 2000):
             db.execute(insert(Collection), rows[i:i + 2000])
     if commit:
         db.commit()
 
 
-def make_release(db, col, group_name):
+def collection_data(db, col):
+    """All parts of a collection: its own `data` plus every chunk, in the {file: {total, parts}} shape."""
+    data = {n: {"total": f["total"], "parts": dict(f["parts"])} for n, f in (col.data or {}).items()}
+    totals = col.files or {}
+    for parts in db.scalars(select(CollectionChunk.parts).where(CollectionChunk.collection_id == col.id)
+                            .order_by(CollectionChunk.id)):
+        for name, ps in parts.items():
+            data.setdefault(name, {"total": totals.get(name, 0), "parts": {}})["parts"].update(ps)
+    for name, f in data.items():
+        f["total"] = f["total"] or totals.get(name) or len(f["parts"])
+    return data
+
+
+def _drop_collections(db, ids):
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        db.execute(delete(CollectionChunk).where(CollectionChunk.collection_id.in_(part)))
+        db.execute(delete(Collection).where(Collection.id.in_(part)))
+
+
+def make_release(db, col, group_name, data=None):
     guid = hashlib.sha1(f"{group_name}|{col.poster}|{col.base}".encode()).hexdigest()
     if db.scalar(select(Release.id).where(Release.guid == guid)):
         return False
+    data = data if data is not None else collection_data(db, col)
     files_data = [
         {"name": n, "total": f["total"],
          "parts": sorted([int(k), v[0], v[1]] for k, v in f["parts"].items())}
-        for n, f in sorted(col.data.items())
+        for n, f in sorted(data.items())
     ]
     cat, season, episode = categorize(col.base, file_exts(files_data))
     title, year = extract_title(col.base)
     size = sum(p[2] for fd in files_data for p in fd["parts"])
-    files = sum(1 for n in col.data if not n.lower().endswith(".par2")) or 1
+    files = sum(1 for n in data if not n.lower().endswith(".par2")) or 1
     db.add(Release(guid=guid, name=col.base, searchname=searchname(col.base), group_name=group_name,
                    poster=col.poster, posted=col.posted, size=size, category=cat, season=season,
                    episode=episode, files=files, files_data=files_data, title=title, year=year,
@@ -563,31 +667,58 @@ def tag_pending(db, limit=5000):
     return len(rows)
 
 
+FINALIZE_SECONDS = int(os.getenv("FINALIZE_SECONDS", "60"))  # time budget per round; continues next round
+_finalize_from = 0  # collection id where the previous round stopped (all idle collections get their turn)
+
+
 def finalize(db):
+    """Turn complete collections into releases and drop stale ones.
+
+    Walks every collection idle for 10+ minutes using only its counters (no part lists), in id order,
+    picking up where the previous round stopped. Before, each round loaded the same 20,000 oldest
+    collections with all their parts; during a backfill those were mostly unfinished, so newer
+    finished posts waited and every round was slow.
+    """
+    global _finalize_from
     now = datetime.utcnow()
+    t0 = time.monotonic()
     names = {}
     made = dropped = 0
-    # Every outcome below needs >= 10 minutes without new parts: skip the (often huge) collections still
-    # being posted instead of loading their part lists on every processing round.
+    # Every outcome below needs >= 10 minutes without new parts.
     idle_since = now - timedelta(minutes=10)
-    q = select(Collection).where(Collection.updated < idle_since).order_by(Collection.updated).limit(20000)
-    for col in db.scalars(q).all():
-        have = sum(len(f["parts"]) for f in col.data.values())
-        want = sum(f["total"] for f in col.data.values())
-        comp = have / want if want else 0
-        idle = now - col.updated
-        has_main = any(not n.lower().endswith(".par2") for n in col.data)
-        set_ok = col.set_total is None or len(col.data) >= col.set_total
-        ready = (comp >= 0.99 and set_ok and idle > timedelta(minutes=10)) or \
-                (comp >= MIN_COMPLETION and has_main and idle > timedelta(hours=2))
-        if ready:
-            gname = names.get(col.group_id) or names.setdefault(col.group_id, db.get(Group, col.group_id).name)
-            made += make_release(db, col, gname)
-            db.delete(col)
-        elif idle > timedelta(days=EXPIRE_DAYS):
-            db.delete(col)
-            dropped += 1
-    db.commit()
+    light = select(Collection).options(defer(Collection.data)).where(Collection.updated < idle_since)
+    start = _finalize_from
+    while True:
+        cols = db.scalars(light.where(Collection.id > start).order_by(Collection.id).limit(5000)).all()
+        if not cols:
+            _finalize_from = 0  # walked them all: next round starts from the beginning
+            break
+        start = cols[-1].id
+        ready_ids, stale_ids = [], []
+        for col in cols:
+            if col.have is None:  # from before the counters
+                col.files, col.have = _counters(col.data)
+            want = sum(col.files.values())
+            comp = min(1.0, col.have / want) if want else 0
+            idle = now - col.updated
+            has_main = any(not n.lower().endswith(".par2") for n in col.files)
+            set_ok = col.set_total is None or len(col.files) >= col.set_total
+            ready = (comp >= 0.99 and set_ok) or \
+                    (comp >= MIN_COMPLETION and has_main and idle > timedelta(hours=2))
+            if ready:
+                gname = names.get(col.group_id) or names.setdefault(col.group_id, db.get(Group, col.group_id).name)
+                made += make_release(db, col, gname)
+                ready_ids.append(col.id)
+            elif idle > timedelta(days=EXPIRE_DAYS):
+                stale_ids.append(col.id)
+                dropped += 1
+        db.flush()
+        _drop_collections(db, ready_ids + stale_ids)
+        db.commit()
+        db.expunge_all()
+        if time.monotonic() - t0 > FINALIZE_SECONDS:
+            _finalize_from = start  # out of time: continue here next round
+            break
     log.info("finalize: %d releases created, %d expired", made, dropped)
     return made
 
@@ -652,14 +783,21 @@ def fetch_nfos(pool, db, limit=NFO_PER_PASS):
     return done
 
 
-def import_groups(db, nntp, pattern="alt.binaries.*", min_articles=1):
-    """Add every group on the provider matching pattern (with >= min_articles). Returns (added, matched)."""
+def import_groups(db, nntp, pattern="alt.binaries.*", min_articles=1, only=False):
+    """Add every group on the provider matching pattern (with >= min_articles). Returns (added, matched).
+
+    pattern "popular": the POPULAR list. only=True: switch off every other group (nothing is deleted)."""
+    popular = pattern == "popular"
     have = set(db.scalars(select(Group.name)))
     matched = added = 0
-    for name, first, last, flag in nntp.list_active(pattern):
+    keep = set()
+    for name, first, last, flag in nntp.list_active("alt.binaries.*" if popular else pattern):
+        if popular and name not in POPULAR:
+            continue
         if flag.startswith(("=", "x")) or last - first + 1 < min_articles:
             continue  # aliases, removed groups, (almost) empty groups
         matched += 1
+        keep.add(name)
         with _lock:
             STATUS["import"]["matched"] = matched
             STATUS["import"]["added"] = added
@@ -667,8 +805,69 @@ def import_groups(db, nntp, pattern="alt.binaries.*", min_articles=1):
             db.add(Group(name=name, server_first=first, server_last=last))
             have.add(name)
             added += 1
+    if only and keep:
+        for g in db.scalars(select(Group)).all():
+            if g.name in keep:
+                if not g.active and (g.last_error or "").startswith(SKIPPED):
+                    continue  # switched off as dead/junk: leave it off
+                g.active = True
+            else:
+                g.active = False
     db.commit()
     return added, matched
+
+
+def _newest_date(conn, first, last):
+    """Date of the newest post still on the server (looks at the last few articles), or None."""
+    if last < first or last <= 0:
+        return None
+    try:
+        for line in reversed(conn.xover(max(first, last - 20), last)):
+            f = line.split("\t")
+            if len(f) > 3 and f[3].strip():
+                return parse_date(f[3])
+    except RuntimeError:  # e.g. 423 no articles in that range
+        pass
+    return None
+
+
+def _date_near(conn, n, last, span=50):
+    """Posting date of the first article at or after n that still exists (gaps are common), or None."""
+    while n <= last:
+        try:
+            for line in conn.xover(n, min(last, n + span - 1)):
+                f = line.split("\t")
+                if len(f) > 3 and f[3].strip():
+                    return parse_date(f[3])
+        except RuntimeError:  # 423: none in this range
+            pass
+        n += span
+        span *= 4
+        if span > 50_000:
+            return None
+    return None
+
+
+def article_at(conn, first, last, since, precision=1000):
+    """First article number posted at or after `since`, by binary search (as Spotweb's retriever does).
+    About 20 tiny XOVERs instead of reading millions of headers to get there."""
+    lo, hi = first, last
+    if (_date_near(conn, lo, hi) or since) >= since:
+        return first  # the whole group is newer than that
+    while hi - lo > precision:
+        mid = (lo + hi) // 2
+        d = _date_near(conn, mid, hi)
+        if d is None or d >= since:
+            hi = mid
+        else:
+            lo = mid
+    return lo
+
+
+def _skip(g, reason):
+    g.active = False
+    g.last_error = (SKIPPED + reason)[:255]
+    log.info("%s: switched off (%s)", g.name, reason)
 
 
 def _xover_parsed(conn, a, b):
@@ -730,22 +929,30 @@ def scan_groups(pool, db, groups, done=None, tick=None):
     def open_jobs():
         while len(jobs) < len(groups) and len(jobs) < sub + lookahead:
             g = groups[len(jobs)]
-            jobs.append(_Job(g, pool.group_info(g.name)))
+            jobs.append(_Job(g, pool.group_info(g.name, newest=bool(SKIP_STALE_DAYS or INITIAL_DAYS)
+                                                and not g.last_article)))
 
     def plan(job):
         g = job.g
         try:
-            first, last = job.info.result()
+            first, last, *newest = job.info.result()
+            start = newest[1] if len(newest) > 1 else None
         except (RuntimeError, OSError, EOFError) as e:
             job.error, job.ranges = e, deque()
             return
         g.server_first, g.server_last, g.last_error = first, last, None
+        if newest and newest[0]:
+            g.newest_post = newest[0]
+            if SKIP_STALE_DAYS and newest[0] < datetime.utcnow() - timedelta(days=SKIP_STALE_DAYS):
+                _skip(g, f"no new posts since {newest[0]:%Y-%m-%d} (SKIP_STALE_DAYS={SKIP_STALE_DAYS})")
+                job.ranges = deque()  # never pulled, and nothing recent to pull
+                return
         if last < first or last == 0:
             job.ranges = deque()  # empty group
             return
         if g.last_article > last:  # provider reset numbering
             g.last_article = 0
-        job.a = g.last_article + 1 if g.last_article else max(first, last - INITIAL)
+        job.a = g.last_article + 1 if g.last_article else max(first, last - INITIAL, start or first)
         job.last = last
         job.ranges = deque((x, min(x + BATCH - 1, last)) for x in range(job.a, last + 1, BATCH))
 
@@ -807,6 +1014,13 @@ def scan_groups(pool, db, groups, done=None, tick=None):
             job.headers += count
             total += count
             job.g.last_article = y
+            g = job.g
+            g.headers_seen = (g.headers_seen or 0) + count
+            g.binaries_seen = (g.binaries_seen or 0) + len(parsed)
+            if SKIP_JUNK_AFTER and g.headers_seen >= SKIP_JUNK_AFTER \
+                    and g.binaries_seen < SKIP_JUNK_RATIO * g.headers_seen:
+                _skip(g, f"{g.binaries_seen:,} binary posts in {g.headers_seen:,} headers (SKIP_JUNK_RATIO={SKIP_JUNK_RATIO})")
+                job.ranges.clear()  # its batches still in flight are saved; nothing new is asked
             db.commit()  # headers and the new position in one transaction
             rate = total / max(0.001, time.monotonic() - t0)
             with _lock:
@@ -987,7 +1201,7 @@ def request_pull(groups=None):
     threading.Thread(target=once, name="scanner-once", daemon=True).start()
 
 
-def start_import(pattern="alt.binaries.*", min_articles=1):
+def start_import(pattern="alt.binaries.*", min_articles=1, only=False):
     """Run import_groups() in the background; progress in STATUS['import']."""
     with _lock:
         if STATUS["import"]["state"] == "running":
@@ -1000,7 +1214,7 @@ def start_import(pattern="alt.binaries.*", min_articles=1):
             nntp = NNTP(HOST, PORT, USER, PASS, USE_SSL)
             try:
                 with SessionLocal() as db:
-                    added, matched = import_groups(db, nntp, pattern, min_articles)
+                    added, matched = import_groups(db, nntp, pattern, min_articles, only)
             finally:
                 nntp.close()
             _set("import", state="done", added=added, matched=matched)

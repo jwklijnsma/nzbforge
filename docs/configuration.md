@@ -31,12 +31,16 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 |---|---|---|
 | `SCAN_INTERVAL` | `300` | Seconds between automatic pulls. "Pull now" in the Admin tab doesn't wait for this. |
 | `INITIAL_ARTICLES` | `200000` | How far back to start in a group that has never been pulled (number of headers). Lower it (e.g. `20000`) when you import many groups. |
+| `INITIAL_DAYS` | `0` | Like Spotweb's *retrieve newer than*: a group never pulled starts at its first article of this many days ago (e.g. `7`), found with about 20 tiny requests (a binary search on article numbers) instead of reading millions of headers. With `INITIAL_ARTICLES` as well, the nearer start wins. `0` = off. |
 | `SCAN_BATCH` | `10000` | Headers per XOVER request. |
 | `POSTPROCESS_EVERY` | `300` | During long pulls, build releases and fetch NFOs every N seconds, so new spots appear before the pull is done. |
 | `ENRICH_EVERY` | `60` | During a pull, metadata (TVmaze/TMDB/Cinemeta) is looked up on its own thread every N seconds, so the rate-limited lookups never pause the header download. |
 | `MIN_COMPLETION` | `0.90` | A post becomes a release when it is complete, or at least this complete (0-1) and has had no new parts for 2 hours. |
 | `EXPIRE_DAYS` | `3` | Unfinished posts older than this are dropped. |
 | `NFO_PER_PASS` | `100` | NFO files downloaded per processing round. |
+| `SKIP_STALE_DAYS` | `30` | A group that was never pulled and has had no new post in this many days is switched off instead of backfilled (*Skipped* in the group list). `0` = off. |
+| `SKIP_JUNK_AFTER` | `50000` | After this many headers of a group, it is switched off when fewer than `SKIP_JUNK_RATIO` of them are binary posts (talk, spam, subjects nzbforge can't read). `0` = off. |
+| `SKIP_JUNK_RATIO` | `0.01` | Share of binary posts below which a group counts as junk (1%). |
 
 ## Metadata (posters, descriptions, genres, ratings)
 | Option | Default | What it does |
