@@ -3,7 +3,16 @@ from datetime import datetime, timedelta
 
 from app import scanner
 from app.db import SessionLocal
-from app.models import Group
+from app.models import Collection, Group
+
+
+def _drop(db, groups):
+    """Remove test groups with what they collected (chunks go with their collection)."""
+    ids = [g.id for g in groups]
+    db.query(Collection).filter(Collection.group_id.in_(ids)).delete(synchronize_session=False)
+    for g in groups:
+        db.delete(g)
+    db.commit()
 from conftest import ADMIN_KEY
 from test_groups_import import fake_nntp
 
@@ -71,9 +80,7 @@ def test_dead_and_junk_groups_are_switched_off(client, monkeypatch):
         assert r.status_code == 200
         db.refresh(chat)
         assert chat.active and chat.headers_seen is None and chat.last_error is None
-        for g in (live, dead, chat):
-            db.delete(g)
-        db.commit()
+        _drop(db, [live, dead, chat])
 
 
 def test_filters_can_be_turned_off(monkeypatch):
@@ -91,9 +98,7 @@ def test_filters_can_be_turned_off(monkeypatch):
         finally:
             pool.close()
         assert all(g.active and g.last_article == 3000 for g in gs)
-        for g in gs:
-            db.delete(g)
-        db.commit()
+        _drop(db, gs)
 
 
 def test_popular_import_only(monkeypatch):
@@ -116,3 +121,61 @@ def test_popular_import_only(monkeypatch):
             elif g.name in ("alt.binaries.f.other", "alt.binaries.mom", "alt.binaries.teevee", "alt.binaries.moovee"):
                 db.delete(g)
         db.commit()
+
+
+class Dated:
+    """Article n was posted (LAST - n) minutes ago; articles 50,000-50,999 are gone (a gap)."""
+    LAST = 2_000_000
+    calls = []
+
+    def __init__(self, *a, compress=None, **k):
+        self.compressed = False
+
+    def group(self, name):
+        return 1, Dated.LAST
+
+    def xover(self, a, b):
+        Dated.calls.append((a, b))
+        now = datetime.utcnow()
+        out = []
+        for n in range(a, b + 1):
+            if 50_000 <= n < 51_000:
+                continue
+            when = (now - timedelta(minutes=Dated.LAST - n)).strftime("%a, %d %b %Y %H:%M:%S +0000")
+            out.append(f'{n}\t"Dated.Show.S01E01.720p.HDTV.x264-GRP.part01.rar" yEnc (1/9)\tp@x\t{when}\t<{n}@d>\t\t1\t1')
+        return out
+
+    def ping(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_article_at_finds_the_date_like_spotweb():
+    c = Dated()
+    since = datetime.utcnow() - timedelta(days=1)  # 1,440 minutes back
+    Dated.calls = []
+    n = scanner.article_at(c, 1, Dated.LAST, since)
+    assert Dated.LAST - 1440 - 1000 <= n <= Dated.LAST - 1440
+    assert len(Dated.calls) < 40 and all(b - a < 50 for a, b in Dated.calls)  # tiny requests only
+    assert scanner.article_at(c, 1, Dated.LAST, datetime(2000, 1, 1)) == 1  # all newer than that
+    assert scanner._date_near(c, 50_000, Dated.LAST) is not None  # steps over the gap
+
+
+def test_new_group_starts_at_initial_days(monkeypatch):
+    monkeypatch.setattr(scanner, "NNTP", Dated)
+    monkeypatch.setattr(scanner, "INITIAL_DAYS", 2)
+    monkeypatch.setattr(scanner, "INITIAL", 20_000_000)  # the count alone would read the whole group
+    monkeypatch.setattr(scanner, "BATCH", 5000)
+    with SessionLocal() as db:
+        g = Group(name="alt.binaries.f.dated")
+        db.add(g)
+        db.commit()
+        pool = scanner.Pool(2)
+        try:
+            headers = scanner.scan_groups(pool, db, [g])
+        finally:
+            pool.close()
+        assert 2880 <= headers <= 2880 + 1000 and g.last_article == Dated.LAST and g.active
+        _drop(db, [g])
