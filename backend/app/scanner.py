@@ -37,6 +37,9 @@ PASS = os.getenv("NNTP_PASS", "")
 USE_SSL = os.getenv("NNTP_SSL", "1") == "1"
 BATCH = int(os.getenv("SCAN_BATCH", "10000"))
 INITIAL = int(os.getenv("INITIAL_ARTICLES", "200000"))
+# Like Spotweb's "retrieve newer than": a group never pulled starts at its first article of this many days
+# ago (found by a binary search on article numbers). With INITIAL_ARTICLES as well, the nearer start wins.
+INITIAL_DAYS = float(os.getenv("INITIAL_DAYS", "0"))
 INTERVAL = int(os.getenv("SCAN_INTERVAL", "300"))
 MIN_COMPLETION = float(os.getenv("MIN_COMPLETION", "0.90"))
 EXPIRE_DAYS = int(os.getenv("EXPIRE_DAYS", "3"))
@@ -462,7 +465,11 @@ class Pool:
             c.current_group = name
             if not newest:
                 return first, last
-            return first, last, _newest_date(c, first, last)
+            date = _newest_date(c, first, last)
+            start = None
+            if INITIAL_DAYS and date and date >= datetime.utcnow() - timedelta(days=SKIP_STALE_DAYS or 36500):
+                start = article_at(c, first, last, datetime.utcnow() - timedelta(days=INITIAL_DAYS))
+            return first, last, date, start
         return self.submit(run)
 
     def xover(self, group, a, b):
@@ -824,6 +831,39 @@ def _newest_date(conn, first, last):
     return None
 
 
+def _date_near(conn, n, last, span=50):
+    """Posting date of the first article at or after n that still exists (gaps are common), or None."""
+    while n <= last:
+        try:
+            for line in conn.xover(n, min(last, n + span - 1)):
+                f = line.split("\t")
+                if len(f) > 3 and f[3].strip():
+                    return parse_date(f[3])
+        except RuntimeError:  # 423: none in this range
+            pass
+        n += span
+        span *= 4
+        if span > 50_000:
+            return None
+    return None
+
+
+def article_at(conn, first, last, since, precision=1000):
+    """First article number posted at or after `since`, by binary search (as Spotweb's retriever does).
+    About 20 tiny XOVERs instead of reading millions of headers to get there."""
+    lo, hi = first, last
+    if (_date_near(conn, lo, hi) or since) >= since:
+        return first  # the whole group is newer than that
+    while hi - lo > precision:
+        mid = (lo + hi) // 2
+        d = _date_near(conn, mid, hi)
+        if d is None or d >= since:
+            hi = mid
+        else:
+            lo = mid
+    return lo
+
+
 def _skip(g, reason):
     g.active = False
     g.last_error = (SKIPPED + reason)[:255]
@@ -889,19 +929,21 @@ def scan_groups(pool, db, groups, done=None, tick=None):
     def open_jobs():
         while len(jobs) < len(groups) and len(jobs) < sub + lookahead:
             g = groups[len(jobs)]
-            jobs.append(_Job(g, pool.group_info(g.name, newest=bool(SKIP_STALE_DAYS) and not g.last_article)))
+            jobs.append(_Job(g, pool.group_info(g.name, newest=bool(SKIP_STALE_DAYS or INITIAL_DAYS)
+                                                and not g.last_article)))
 
     def plan(job):
         g = job.g
         try:
             first, last, *newest = job.info.result()
+            start = newest[1] if len(newest) > 1 else None
         except (RuntimeError, OSError, EOFError) as e:
             job.error, job.ranges = e, deque()
             return
         g.server_first, g.server_last, g.last_error = first, last, None
         if newest and newest[0]:
             g.newest_post = newest[0]
-            if newest[0] < datetime.utcnow() - timedelta(days=SKIP_STALE_DAYS):
+            if SKIP_STALE_DAYS and newest[0] < datetime.utcnow() - timedelta(days=SKIP_STALE_DAYS):
                 _skip(g, f"no new posts since {newest[0]:%Y-%m-%d} (SKIP_STALE_DAYS={SKIP_STALE_DAYS})")
                 job.ranges = deque()  # never pulled, and nothing recent to pull
                 return
@@ -910,7 +952,7 @@ def scan_groups(pool, db, groups, done=None, tick=None):
             return
         if g.last_article > last:  # provider reset numbering
             g.last_article = 0
-        job.a = g.last_article + 1 if g.last_article else max(first, last - INITIAL)
+        job.a = g.last_article + 1 if g.last_article else max(first, last - INITIAL, start or first)
         job.last = last
         job.ranges = deque((x, min(x + BATCH - 1, last)) for x in range(job.a, last + 1, BATCH))
 
