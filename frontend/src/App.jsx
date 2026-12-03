@@ -148,7 +148,8 @@ function Spots({ api, apiKey, me, q }) {
     setState("loading");
     try {
       const d = await api(`/web/search?${query}&offset=${data.items.length}`);
-      setData((old) => ({ total: d.total, items: [...old.items, ...d.items] })); setState("done");
+      setData((old) => ({ total: Math.max(d.total, old.items.length + d.items.length), more: d.more && d.items.length > 0,
+                          items: [...old.items, ...d.items] })); setState("done");
     } catch (e) { setError(e.message); setState("error"); }
   };
   const sortBy = (col) => set(f.sort === col ? { order: f.order === "desc" ? "asc" : "desc" } : { sort: col, order: col === "title" ? "asc" : "desc" });
@@ -174,7 +175,7 @@ function Spots({ api, apiKey, me, q }) {
       <main className="list">
         <div className="toolbar">
           <h2>{catName}</h2>
-          <span className="count">{data.total.toLocaleString()} spots{q ? ` matching “${q}”` : ""}</span>
+          <span className="count">{data.total.toLocaleString()}{data.more ? "+" : ""} spots{q ? ` matching “${q}”` : ""}</span>
           {active.length > 0 && (
             <button className="link" onClick={() => set({ resolution: "", source: "", lang: "", maxage: "" })}>Clear filters</button>
           )}
@@ -223,9 +224,10 @@ function Spots({ api, apiKey, me, q }) {
             </tbody>
           </table>
         )}
-        {data.items.length < data.total && (
+        {(data.items.length < data.total || data.more) && (
           <button className="more" onClick={more} disabled={state === "loading"}>
-            {state === "loading" ? "Loading…" : `Show more (${(data.total - data.items.length).toLocaleString()} left)`}
+            {state === "loading" ? "Loading…" : data.more ? "Show more"
+              : `Show more (${(data.total - data.items.length).toLocaleString()} left)`}
           </button>
         )}
       </main>
