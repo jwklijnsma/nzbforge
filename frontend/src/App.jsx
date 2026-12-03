@@ -480,10 +480,11 @@ function ImportCard({ api, jobs, setJobs, onDone }) {
     try { await api("/web/groups", { method: "POST", body: JSON.stringify({ name }) }); setName(""); onDone(); }
     catch (e) { setError(e.message); }
   };
-  const importAll = async () => {
+  const importAll = async (p = pattern, only = false) => {
     setError("");
+    if (only && !window.confirm("Add the popular groups and switch off every other group? Nothing is deleted; you can switch groups on again in the list.")) return;
     try {
-      const r = await api("/web/groups/import", { method: "POST", body: JSON.stringify({ pattern, min_articles: Number(minArticles) || 0 }) });
+      const r = await api("/web/groups/import", { method: "POST", body: JSON.stringify({ pattern: p, min_articles: Number(minArticles) || 0, only }) });
       setJobs((j) => ({ ...j, import: r }));
     } catch (e) { setError(e.message); }
   };
@@ -500,7 +501,11 @@ function ImportCard({ api, jobs, setJobs, onDone }) {
         <label className="minart">min. articles
           <input type="number" min="0" step="1000" value={minArticles} onChange={(e) => setMinArticles(e.target.value)} />
         </label>
-        <button onClick={importAll} disabled={running}>{running ? "Importing…" : "Import all from provider"}</button>
+        <button onClick={() => importAll()} disabled={running}>{running ? "Importing…" : "Import all from provider"}</button>
+      </div>
+      <div className="row">
+        <button onClick={() => importAll("popular")} disabled={running} title="The busy binary groups most indexers start with">Add popular groups</button>
+        <button onClick={() => importAll("popular", true)} disabled={running} title="Add the popular groups and switch off all others">Popular groups only</button>
       </div>
       {running && (<><Bar value={null} label="Group import" /><p className="count small">Reading the group list from your provider · {num(im.matched)} matching so far</p></>)}
       {im?.state === "done" && <p className="count small">Import of <code>{im.pattern}</code> {fmtAgo(im.finished)}: {num(im.matched)} groups match, <b>{num(im.added)} new</b> added.</p>}
@@ -556,7 +561,7 @@ function Admin({ api, apiKey, jobs, setJobs }) {
 
   const f = filter.trim().toLowerCase();
   const shown = groups.filter((g) => (!f || g.name.includes(f)) &&
-    (show === "all" || (show === "active" && g.active) || (show === "off" && !g.active) || (show === "errors" && g.error)));
+    (show === "all" || (show === "active" && g.active) || (show === "off" && !g.active) || (show === "errors" && g.error && !g.error.startsWith("Skipped")) || (show === "skipped" && g.error?.startsWith("Skipped"))));
   const queued = new Set(sc?.queued || []);
   const active = groups.filter((g) => g.active).length;
   const backlog = groups.reduce((n, g) => n + (g.active && g.backlog ? g.backlog : 0), 0);
@@ -580,7 +585,7 @@ function Admin({ api, apiKey, jobs, setJobs }) {
         <h3>Groups</h3>
         <input value={filter} placeholder="Filter groups" aria-label="Filter groups" onChange={(e) => { setFilter(e.target.value); setLimit(GROUP_PAGE); }} />
         <div className="seg" role="group" aria-label="Show">
-          {[["all", "All"], ["active", "Active"], ["off", "Off"], ["errors", "Errors"]].map(([v, l]) => (
+          {[["all", "All"], ["active", "Active"], ["off", "Off"], ["skipped", "Skipped"], ["errors", "Errors"]].map(([v, l]) => (
             <button key={v} className={show === v ? "on" : ""} aria-pressed={show === v} onClick={() => { setShow(v); setLimit(GROUP_PAGE); }}>{l}</button>
           ))}
         </div>
