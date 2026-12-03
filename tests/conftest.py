@@ -69,3 +69,11 @@ def fake_conn(data: bytes, **kw):
     n.sock = ByteSock(data, **kw)
     n.r = scanner.Reader(n.sock)
     return n
+
+
+@pytest.fixture(autouse=True)
+def _fresh_counts():
+    """Category counts are cached for a minute in the app; each test starts without that cache."""
+    from app import newznab
+    newznab._cache.clear()
+    yield
