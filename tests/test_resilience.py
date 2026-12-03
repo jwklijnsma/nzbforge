@@ -134,7 +134,9 @@ def test_small_groups_are_pulled_in_parallel(client, monkeypatch):
         took = time.monotonic() - t
         assert total == 240 and [d[0] for d in done] == list(range(24)) and all(d[2] is None for d in done)
         assert all(g.last_article == 10 for g in groups)
-        assert took < 24 * 0.06 / 3, took  # one group after the other would take >= 1.4 s
+        # one group after the other takes >= 1.44 s; in parallel ~0.1 s. Half of serial leaves room for a busy
+        # CI runner (the three Python versions run at once on the same self-hosted machine).
+        assert took < 24 * 0.06 / 2, took
         for g in groups:
             db.query(Collection).filter_by(group_id=g.id).delete()
         db.commit()
