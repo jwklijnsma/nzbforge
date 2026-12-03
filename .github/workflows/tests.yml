@@ -26,10 +26,12 @@ jobs:
           cache-dependency-path: |
             backend/requirements.txt
             requirements-dev.txt
+      # "python -m": on the self-hosted runner a bare pip/pytest can be another Python's (from
+      # /opt/hostedtoolcache) than the one setup-python just put first, so pytest was "not found".
       - name: Install dependencies
-        run: pip install -r requirements-dev.txt
+        run: python -m pip install -r requirements-dev.txt
       - name: Run tests
-        run: pytest -v
+        run: python -m pytest -v
 
   frontend:
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","projects"]') }}
