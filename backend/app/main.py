@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 
-from . import newznab as nz
+from . import fts, newznab as nz
 from . import downloader, scanner
 from .db import SessionLocal, init_db
 from .models import Collection, CollectionChunk, Group, Release, User
@@ -32,6 +32,7 @@ async def _watchdog(stall=30):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    fts.setup()  # word index for search; on a big existing database it is built in the background
     with SessionLocal() as db:
         if not db.scalar(select(func.count()).select_from(User)):
             key = os.getenv("ADMIN_KEY") or secrets.token_hex(16)
@@ -159,17 +160,19 @@ def web_search(q: str = "", cat: str = "", resolution: str = "", source: str = "
     elif lang == "nlsubs":
         conds.append(Release.subtitles.like("%Dutch%"))
     col = SORTS.get(sort, Release.posted)
-    col = col.asc() if order == "asc" else col.desc()
-    total = db.scalar(select(func.count()).select_from(Release).where(*conds)) or 0
-    rows = db.scalars(select(Release).where(*conds).order_by(col.nulls_last(), Release.posted.desc())
+    key = col.asc() if order == "asc" else col.desc()
+    if col is Release.rating:
+        key = key.nulls_last()  # only rating can be empty; NULLS LAST on the others stops SQLite using their index
+    total, more = nz.count(db, conds)
+    rows = db.scalars(select(Release).where(*conds).order_by(key, Release.posted.desc())
                       .limit(to_int(limit, 50, 1, 200)).offset(to_int(offset, 0))).all()
-    return {"total": total, "items": [_summary(r) for r in rows]}
+    return {"total": total, "more": more, "items": [_summary(r) for r in rows]}
 
 
 @app.get("/web/categories")
 def web_categories(user: User = Depends(current_user), db=Depends(get_db)):
     """Category tree with counts for the sidebar."""
-    counts = dict(db.execute(select(Release.category, func.count()).group_by(Release.category)).all())
+    counts = nz.category_counts(db)  # cached for a minute: counting millions of releases takes ~1 s
     tree = []
     for pid, (pname, subs) in nz.CATS.items():
         n = sum(v for k, v in counts.items() if pid <= k < pid + 1000)
