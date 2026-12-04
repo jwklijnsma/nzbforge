@@ -27,6 +27,9 @@ class Group(Base):
     newest_post: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     headers_seen: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     binaries_seen: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Posting date of the newest header saved from this group: how far the pull has come. A collection
+    # well behind it gets no more parts, also while old headers are being caught up.
+    pulled_to: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class Collection(Base):
@@ -34,12 +37,14 @@ class Collection(Base):
     __tablename__ = "collections"
     __table_args__ = (UniqueConstraint("group_id", "poster", "base"),)
     id: Mapped[int] = mapped_column(primary_key=True)
-    group_id: Mapped[int] = mapped_column(ForeignKey("groups.id"), index=True)
+    # No separate indexes on group_id or updated: (group_id, base) covers lookups, release building walks
+    # by id. Each extra index cost a write per header batch and per delete on a table of millions of rows.
+    group_id: Mapped[int] = mapped_column(ForeignKey("groups.id"))
     poster: Mapped[str] = mapped_column(String(255))
     base: Mapped[str] = mapped_column(String(512))
     set_total: Mapped[int | None] = mapped_column(nullable=True)
     posted: Mapped[datetime] = mapped_column(DateTime)
-    updated: Mapped[datetime] = mapped_column(DateTime, index=True)  # newest article date
+    updated: Mapped[datetime] = mapped_column(DateTime)  # newest article date
     # Parts from the batch that created it: {filename: {"total": N, "parts": {"1": [msgid, bytes], ...}}}.
     # Later batches append a CollectionChunk instead of rewriting this (which grew with every batch).
     data: Mapped[dict] = mapped_column(JSON, default=dict)
