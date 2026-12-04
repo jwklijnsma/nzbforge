@@ -35,4 +35,5 @@ movie, get, details) like any Newznab indexer.
 | **Fast pulls** | Parallel and compressed headers, cross-group pipelining, bulk inserts, self-healing connections |
 | **Metadata** | TVmaze and TMDB lookups, cached and rate-limited, never blocking the pull |
 | **Spotweb-style UI** | Spot list and details with release information |
+| **Spotnet** | Real spots from `free.pt` with signature checks, NZBs from `alt.binaries.ftd`, comments and spam reports |
 | **NZB on the fly** | `/api?t=get` builds the NZB from stored message-ids |
