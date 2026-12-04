@@ -16,7 +16,8 @@ if URL.startswith("sqlite"):
     def _sqlite_pragmas(dbapi_conn, _):
         # WAL: the scanner writes while the web UI keeps reading; NORMAL sync is safe with WAL and much faster
         cur = dbapi_conn.cursor()
-        for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "cache_size=-65536", "temp_store=MEMORY",
+        for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "cache_size=-131072", "temp_store=MEMORY",
+                       "journal_size_limit=536870912",  # WAL file back to <= 512 MB after a checkpoint
                        "foreign_keys=ON"):  # deleting a collection also deletes its chunks
             cur.execute(f"PRAGMA {pragma}")
         cur.close()
@@ -46,5 +47,9 @@ def _add_missing_columns():
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_releases_{c} ON releases ({c})"))
         # batch lookup of collections by name (scanner.ingest)
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_collections_group_base ON collections (group_id, base)"))
+        # no longer used (release building walks by id; group_base covers group_id): every header batch and
+        # every delete paid for them on a table that grows to millions of rows
+        conn.execute(text("DROP INDEX IF EXISTS ix_collections_updated"))
+        conn.execute(text("DROP INDEX IF EXISTS ix_collections_group_id"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_releases_title ON releases (title)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_releases_spot_msgid ON releases (spot_msgid)"))

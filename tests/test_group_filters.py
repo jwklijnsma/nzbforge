@@ -229,3 +229,19 @@ def test_health_check(monkeypatch):
         raise OSError("connection refused")
     monkeypatch.setattr(health.urllib.request, "urlopen", down)
     assert health.main() == 1
+
+
+def test_verdict_waits_for_the_pull_to_pass():
+    """While catching up on week-old headers, a week-old post is not 'done' until the pull is past it."""
+    now = datetime.utcnow()
+    week = now - timedelta(days=7)
+    v = scanner._verdict
+    # incomplete, a week old by posting date, but the pull is right there: wait
+    assert v(now, week, week + timedelta(minutes=5), 10, 100, 1, 1, None) is None
+    # same post once the pull is 7 hours of posting time further: stale
+    assert v(now, week, week + timedelta(hours=7), 10, 100, 1, 1, None) == "stale"
+    # complete: ready as soon as the pull is 10 minutes past it
+    assert v(now, week, week + timedelta(minutes=11), 100, 100, 1, 1, None) == "ready"
+    # no pull position (older install): wall clock as before
+    assert v(now, week, None, 10, 100, 1, 1, None) == "stale"
+    assert v(now, now - timedelta(minutes=5), None, 100, 100, 1, 1, None) is None
