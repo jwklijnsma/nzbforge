@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, text
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -694,50 +694,84 @@ def tag_pending(db, limit=5000):
 
 
 FINALIZE_SECONDS = int(os.getenv("FINALIZE_SECONDS", "60"))  # time budget per round; continues next round
+EXPIRE_BEHIND_HOURS = float(os.getenv("EXPIRE_BEHIND_HOURS", "6"))  # pull this far past it: no more parts come
+_SQLITE = (os.getenv("DATABASE_URL", "sqlite:///./nzbforge.db")).startswith("sqlite")
+
+# Per collection, computed by SQLite from the stored JSON (C speed, no Python objects): parts wanted, files,
+# non-par2 files. Collections from before the counters only have `data`, so those are counted from that.
+_STATS_SQL = text("""
+SELECT c.id, c.group_id, c.set_total, c.updated,
+  CASE WHEN c.files IS NOT NULL THEN c.have
+       ELSE (SELECT count(*) FROM json_each(c.data) d, json_each(d.value, '$.parts')) END AS have,
+  CASE WHEN c.files IS NOT NULL THEN (SELECT total(value) FROM json_each(c.files))
+       ELSE (SELECT total(json_extract(value, '$.total')) FROM json_each(c.data)) END AS want,
+  (SELECT count(*) FROM json_each(coalesce(c.files, c.data))) AS nfiles,
+  (SELECT count(*) FROM json_each(coalesce(c.files, c.data)) WHERE lower(key) NOT LIKE '%.par2') AS nmain
+FROM collections c WHERE c.id > :start ORDER BY c.id LIMIT :n""")
 _finalize_from = 0  # collection id where the previous round stopped (all idle collections get their turn)
+
+
+def _verdict(now, updated, pulled_to, have, want, nfiles, nmain, set_total):
+    """'ready', 'stale' or None (wait). `behind`: how far the group's pull has gone past this collection
+    in posting time; while catching up on old headers, wall-clock idleness alone would say "done"
+    for a post whose later parts are in the very next batch."""
+    idle = now - updated
+    behind = (pulled_to - updated) if pulled_to else idle
+    if idle < timedelta(minutes=10) or behind < timedelta(minutes=10):
+        return None
+    comp = min(1.0, have / want) if want else 0
+    if (comp >= 0.99 and (set_total is None or nfiles >= set_total)) or \
+            (comp >= MIN_COMPLETION and nmain and idle > timedelta(hours=2) and behind > timedelta(hours=2)):
+        return "ready"
+    if idle > timedelta(days=EXPIRE_DAYS) and behind > timedelta(hours=EXPIRE_BEHIND_HOURS):
+        return "stale"
+    return None
 
 
 def finalize(db):
     """Turn complete collections into releases and drop stale ones.
 
-    Walks every collection idle for 10+ minutes using only its counters (no part lists), in id order,
-    picking up where the previous round stopped. Before, each round loaded the same 20,000 oldest
-    collections with all their parts; during a backfill those were mostly unfinished, so newer
-    finished posts waited and every round was slow.
+    Walks all collections in id order, continuing where the previous round stopped, for at most
+    FINALIZE_SECONDS. On SQLite the counts come from one SQL query per 20,000 collections; before, each
+    one became a Python object first (about 1,200 a second, while a pull adds thousands a second, so the
+    table only grew: 168 million on node04, 133 GB).
     """
     global _finalize_from
     now = datetime.utcnow()
     t0 = time.monotonic()
-    names = {}
+    names, pulled = {}, dict(db.execute(select(Group.id, Group.pulled_to)).all())
     made = dropped = 0
-    # Every outcome below needs >= 10 minutes without new parts.
-    idle_since = now - timedelta(minutes=10)
-    light = select(Collection).options(defer(Collection.data)).where(Collection.updated < idle_since)
     start = _finalize_from
     while True:
-        cols = db.scalars(light.where(Collection.id > start).order_by(Collection.id).limit(5000)).all()
-        if not cols:
+        if _SQLITE:
+            rows = db.execute(_STATS_SQL, {"start": start, "n": 20000}).all()
+            stats = [(r.id, r.group_id, r.set_total, r.updated if isinstance(r.updated, datetime)
+                      else datetime.fromisoformat(str(r.updated)), r.have or 0, r.want or 0, r.nfiles, r.nmain)
+                     for r in rows]
+        else:
+            cols = db.scalars(select(Collection).options(defer(Collection.data))
+                              .where(Collection.id > start).order_by(Collection.id).limit(5000)).all()
+            stats = []
+            for col in cols:
+                if col.have is None:  # from before the counters
+                    col.files, col.have = _counters(col.data)
+                stats.append((col.id, col.group_id, col.set_total, col.updated, col.have, sum(col.files.values()),
+                              len(col.files), sum(not n.lower().endswith(".par2") for n in col.files)))
+        if not stats:
             _finalize_from = 0  # walked them all: next round starts from the beginning
             break
-        start = cols[-1].id
+        start = stats[-1][0]
         ready_ids, stale_ids = [], []
-        for col in cols:
-            if col.have is None:  # from before the counters
-                col.files, col.have = _counters(col.data)
-            want = sum(col.files.values())
-            comp = min(1.0, col.have / want) if want else 0
-            idle = now - col.updated
-            has_main = any(not n.lower().endswith(".par2") for n in col.files)
-            set_ok = col.set_total is None or len(col.files) >= col.set_total
-            ready = (comp >= 0.99 and set_ok) or \
-                    (comp >= MIN_COMPLETION and has_main and idle > timedelta(hours=2))
-            if ready:
-                gname = names.get(col.group_id) or names.setdefault(col.group_id, db.get(Group, col.group_id).name)
+        for cid, gid, set_total, updated, have, want, nfiles, nmain in stats:
+            v = _verdict(now, updated, pulled.get(gid), have, want, nfiles, nmain, set_total)
+            if v == "ready":
+                col = db.get(Collection, cid)
+                gname = names.get(gid) or names.setdefault(gid, db.get(Group, gid).name)
                 made += make_release(db, col, gname)
-                ready_ids.append(col.id)
-            elif idle > timedelta(days=EXPIRE_DAYS):
-                stale_ids.append(col.id)
-                dropped += 1
+                ready_ids.append(cid)
+            elif v == "stale":
+                stale_ids.append(cid)
+        dropped += len(stale_ids)
         db.flush()
         _drop_collections(db, ready_ids + stale_ids)
         db.commit()
@@ -745,7 +779,12 @@ def finalize(db):
         if time.monotonic() - t0 > FINALIZE_SECONDS:
             _finalize_from = start  # out of time: continue here next round
             break
-    log.info("finalize: %d releases created, %d expired", made, dropped)
+    if _SQLITE:
+        try:  # big deletes grow the write-ahead log; fold it back into the database now
+            db.execute(text("PRAGMA wal_checkpoint(PASSIVE)"))
+        except Exception:
+            pass
+    log.info("finalize: %d releases created, %d expired in %.0f s", made, dropped, time.monotonic() - t0)
     return made
 
 
@@ -1045,6 +1084,10 @@ def scan_groups(pool, db, groups, done=None, tick=None):
             total += count
             job.g.last_article = y
             g = job.g
+            if parsed:
+                newest = max(p[3] for p in parsed)
+                if g.pulled_to is None or newest > g.pulled_to:
+                    g.pulled_to = newest
             g.headers_seen = (g.headers_seen or 0) + count
             g.binaries_seen = (g.binaries_seen or 0) + len(parsed)
             if SKIP_JUNK_AFTER and g.headers_seen >= SKIP_JUNK_AFTER \
