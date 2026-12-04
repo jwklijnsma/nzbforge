@@ -236,12 +236,37 @@ pipeline, 38,000 headers/s after. Past that the limit is CPU (parsing + saving r
 - The API also returns `tvdbid`, `imdb`, `tmdbid`, `coverurl`, `rating` and `year`, and accepts `tvdbid`/`imdbid`/`tmdbid`
   search params, so Sonarr and Radarr can match releases by id. Releases not looked up yet still match by title.
 - Existing databases are upgraded in place on start (new nullable columns are added automatically).
-- Real Spotnet data (the signed posts Spotweb reads from `free.pt`) is not implemented. For that, keep running Spotweb
-  and add it to Prowlarr next to this indexer.
+- Real Spotnet spots: see [Spotnet](#spotnet-real-spots).
+
+## Spotnet (real spots)
+![Spot with description and comments](docs/img/spotnet.png)
+
+With `SPOTNET=1` every full scan pass also reads Spotnet, the groups Spotweb reads:
+
+- **`free.pt`**: the spots. Only spots with a valid signature (Spotnet's keys, or hashcash + the spotter's own key)
+  are indexed. Title, category, size and poster come from the overview; description, website, image and the NZB's
+  message ids from the full spot afterwards (`SPOTNET_FULL_PER_PASS` per pass). Moderator deletes and a spotter's
+  own "dispose" remove a spot for good.
+- **`alt.binaries.ftd`**: the NZBs. A spot's NZB is downloaded the first time the spot is grabbed or sent, then kept.
+- **`free.usenet`**: comments with a 1-10 rating; only signed comments are shown, their average is the spot rating.
+- **`free.willey`**: spam reports; a spot reported by `SPOTNET_REPORT_LIMIT` (2) different posters is removed.
+
+Spotnet categories map to Newznab categories like Spotweb's own API (film/series SD/HD/UHD, ebooks, audio,
+games, apps), and the spot's subcategories fill in source, language, subtitles and genres.
+
+| Option | Default | What it does |
+|---|---|---|
+| `SPOTNET` | `0` | `1` = read Spotnet on every full pass (needs `NNTP_HOST`). |
+| `SPOTNET_DAYS` | `30` | First pull starts this many days back. `0` = `INITIAL_ARTICLES` back. |
+| `SPOTNET_FULL_PER_PASS` | `500` | Full spots read per pass. |
+| `SPOTNET_COMMENTS_PER_PASS` | `500` | Comments read per pass; `0` = no comments. |
+| `SPOTNET_REPORT_LIMIT` | `2` | Reporters needed to remove a spot; `0` = never. |
+| `SPOTNET_SPOT_GROUP` / `SPOTNET_NZB_GROUP` / `SPOTNET_COMMENT_GROUP` / `SPOTNET_REPORT_GROUP` | `free.pt` / `alt.binaries.ftd` / `free.usenet` / `free.willey` | The groups (Spotweb's defaults). |
+
+Status: the **Spotnet** card on the Admin tab, or `GET /web/spotnet`. More in the [docs](https://jwklijnsma.github.io/nzbforge/spotnet/).
 
 ## Known limits (next things to build)
 - Obfuscated posts (random per-file names) are not grouped; needs set-marker/poster/time-window grouping.
-- Real Spotnet spots (`free.pt`) are not read yet.
 - Collections store parts in a JSON column. Fine for a personal index; for millions of headers a `parts` table + Postgres would scale better.
 - Categories come from name heuristics; TV/movie metadata comes from TVmaze/Cinemeta/TMDB title matching (no TVDB API).
 - No PAR2 inspection, passworded-release detection, or release de-duplication across groups.

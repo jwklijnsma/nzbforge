@@ -26,6 +26,7 @@ nav = [
   { "Usage" = [
     { "Pulling groups" = "pulling.md" },
     { "Spotweb-style interface" = "spotweb.md" },
+    { "Spotnet (real spots)" = "spotnet.md" },
     { "Release information" = "release-info.md" },
   ] },
   { "Reference" = [

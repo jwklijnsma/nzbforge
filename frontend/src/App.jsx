@@ -206,7 +206,10 @@ function Spots({ api, apiKey, me, q }) {
                       <button className="titlebtn" onClick={(e) => { e.stopPropagation(); setOpen(r.guid); }}>
                         {r.title || r.name}{epTag(r)}{r.year && parent(r.category) === 2000 ? ` (${r.year})` : ""}
                       </button>
-                      {r.rating ? <span className="rating">★ {r.rating}</span> : null}
+                      {r.rating ? <span className="rating">★ {r.rating}</span>
+                        : r.spot_rating ? <span className="rating" title="Spotnet rating">★ {r.spot_rating}</span> : null}
+                      {r.spot_comments ? <span className="spotmeta" title="Spotnet comments">💬 {r.spot_comments}</span> : null}
+                      {r.spot_reports ? <span className="spotmeta bad" title="Reported as spam">⚠ {r.spot_reports}</span> : null}
                       <Tags r={r} />
                     </div>
                     {r.title && <div className="t2">{r.name}</div>}
@@ -272,6 +275,9 @@ function SpotPanel({ api, apiKey, me, guid, onClose }) {
     ["Genre", r.genres],
     ["Year", r.year],
     ["Rating", r.rating ? `★ ${r.rating} / 10` : null],
+    ["Spot rating", r.spot_rating ? `★ ${r.spot_rating} / 10 (${r.spot_comments} comment${r.spot_comments === 1 ? "" : "s"})` : null],
+    ["Tag", r.spot_tag],
+    ["Spam reports", r.spot_reports],
     ["Resolution", r.resolution],
     ["Source", r.source],
     ["Video", [r.video_codec, r.hdr].filter(Boolean).join(", ")],
@@ -279,9 +285,9 @@ function SpotPanel({ api, apiKey, me, guid, onClose }) {
     ["Language", r.languages],
     ["Subtitles", r.subtitles],
     ["Edition", r.edition],
-    ["Size", `${fmtSize(r.size)} in ${r.files} file${r.files === 1 ? "" : "s"}`],
+    ["Size", r.spot && !r.file_list.length ? fmtSize(r.size) : `${fmtSize(r.size)} in ${r.files} file${r.files === 1 ? "" : "s"}`],
     ["Release group", r.release_group],
-    ["Poster", r.poster],
+    ["Poster", r.spotter_id ? `${r.poster} (${r.spotter_id})` : r.poster],
     ["Newsgroup", r.group],
     ["Posted", new Date(r.posted).toLocaleString()],
     ["Grabs", r.grabs],
@@ -321,9 +327,10 @@ function SpotPanel({ api, apiKey, me, guid, onClose }) {
                 {me.downloader && <SendButton api={api} guid={r.guid} name={me.downloader} />}
               </div>
               <h3>Description</h3>
+              {r.spot_description && <p className="overview spotdesc">{r.spot_description}</p>}
               {r.overview
                 ? <p className="overview">{r.overview}</p>
-                : <p className="empty">No description yet. TV and movie spots are looked up a few minutes after they're indexed{parent(r.category) === 2000 ? " (movies need TMDB_API_KEY)" : ""}.</p>}
+                : r.spot_description ? null : <p className="empty">No description yet. TV and movie spots are looked up a few minutes after they're indexed{parent(r.category) === 2000 ? " (movies need TMDB_API_KEY)" : ""}.</p>}
               {r.nfo && (
                 <>
                   <h3><button className="link" onClick={() => setShowNfo((v) => !v)} aria-expanded={showNfo}>
@@ -331,7 +338,26 @@ function SpotPanel({ api, apiKey, me, guid, onClose }) {
                   {showNfo && <pre className="nfo">{r.nfo}</pre>}
                 </>
               )}
+              {r.spot && (
+                <>
+                  <h3>Comments{r.comments.length ? ` (${r.comments.length})` : ""}</h3>
+                  {r.comments.length === 0 ? <p className="empty">No comments yet.</p> : (
+                    <ul className="comments">
+                      {r.comments.map((c, i) => (
+                        <li key={i}>
+                          <div className="chead"><b>{c.poster}</b>{c.rating ? <span className="rating">★ {c.rating}</span> : null}
+                            <span className="count">{fmtDate(c.posted)}</span></div>
+                          <p>{c.body}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
               <h3>Files</h3>
+              {r.spot && r.file_list.length === 0 && (
+                <p className="empty">The NZB of this spot is fetched from Usenet the first time it is downloaded or sent.</p>
+              )}
               <table className="files">
                 <thead><tr><th>Name</th><th>Parts</th><th>Size</th></tr></thead>
                 <tbody>
@@ -519,6 +545,40 @@ function ImportCard({ api, jobs, setJobs, onDone }) {
 
 const GROUP_PAGE = 200;
 
+function SpotnetCard({ s, jobs }) {
+  const state = jobs?.scanner?.state;
+  if (!s) return null;
+  return (
+    <div className="card">
+      <h3>Spotnet</h3>
+      {!s.enabled ? (
+        <p className="count">Off. Set <code>SPOTNET=1</code> to index spots from {s.groups.map((g) => g.group).join(", ")} (NZBs from {s.nzb_group}).</p>
+      ) : (
+        <>
+          <p className="count">
+            {num(s.spots)} spots · {num(s.blocked)} removed (moderator, spotter or {s.report_limit ? `${s.report_limit}+ spam reports` : "reports off"})
+          </p>
+          <table className="groups spotnet">
+            <thead><tr><th>Group</th><th>Pulled to</th><th>On server</th><th>Found</th><th>Last pulled</th></tr></thead>
+            <tbody>
+              {s.groups.map((g) => (
+                <tr key={g.name}>
+                  <td className="name">{g.group}<div className="count small">{g.name}</div>
+                    {g.error && <div className="error small" title={g.error}>{g.error}</div>}</td>
+                  <td className="num">{g.last_article ? num(g.last_article) : "–"}</td>
+                  <td className="num">{g.server_last ? num(g.server_last) : "–"}</td>
+                  <td className="num">{num(g.found)}</td>
+                  <td>{state === `spotnet: ${g.name}` ? "pulling now" : fmtAgo(g.scanned_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Admin({ api, apiKey, jobs, setJobs }) {
   const [groups, setGroups] = useState([]);
   const [stats, setStats] = useState(null);
@@ -527,18 +587,20 @@ function Admin({ api, apiKey, jobs, setJobs }) {
   const [show, setShow] = useState("all");
   const [limit, setLimit] = useState(GROUP_PAGE);
   const [busyRow, setBusyRow] = useState("");
+  const [spotnet, setSpotnet] = useState(null);
 
   const load = useCallback(async () => {
     try {
       const [s, g] = await Promise.all([api("/web/stats"), api("/web/groups")]);
       setStats(s); setGroups(g); setError("");
     } catch (e) { setError(e.message); }
+    api("/web/spotnet").then(setSpotnet).catch(() => {});
   }, [api]);
   useEffect(() => { load(); }, [load]);
 
-  // refresh the table whenever a pull finishes or moves on to the next group
+  // refresh the table whenever a pull finishes or moves on to the next group (or Spotnet step)
   const sc = jobs?.scanner;
-  useEffect(() => { if (sc) load(); }, [sc?.last_pass?.finished, sc?.group]); // eslint-disable-line
+  useEffect(() => { if (sc) load(); }, [sc?.last_pass?.finished, sc?.group, sc?.state]); // eslint-disable-line
 
   const act = async (name, fn) => {
     setBusyRow(name);
@@ -578,8 +640,9 @@ function Admin({ api, apiKey, jobs, setJobs }) {
         </p>
       )}
       <div className="cards">
-        <ScannerCard api={api} jobs={jobs} setJobs={setJobs} hasGroups={active > 0} />
+        <ScannerCard api={api} jobs={jobs} setJobs={setJobs} hasGroups={active > 0 || !!spotnet?.enabled} />
         <ImportCard api={api} jobs={jobs} setJobs={setJobs} onDone={load} />
+        <SpotnetCard s={spotnet} jobs={jobs} />
       </div>
       {error && <p className="error">{error}</p>}
 
