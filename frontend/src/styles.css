@@ -82,6 +82,16 @@ th.c-date, .spots th:nth-child(5) { width: 138px; }
 .titlebtn { background: none; border: 0; padding: 0; color: var(--ink); font-weight: 600; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 0 auto; max-width: 100%; }
 .c-title .t2 { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rating { color: var(--uhd); font-size: 11px; white-space: nowrap; flex: none; }
+.spotmeta { color: var(--muted); font-size: 11px; white-space: nowrap; flex: none; }
+.spotmeta.bad { color: var(--err); }
+.spotdesc { white-space: pre-wrap; margin-bottom: 12px; }
+.comments { list-style: none; padding: 0; margin: 0 0 8px; max-width: 70ch; }
+.comments li { border-bottom: 1px solid var(--line); padding: 8px 0; }
+.comments .chead { display: flex; gap: 8px; align-items: baseline; font-size: 12px; }
+.comments p { margin: 4px 0 0; white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
+.groups.spotnet td.num, .groups.spotnet th:nth-child(n+2):nth-child(-n+4) { text-align: right; }
+.groups.spotnet td.name { word-break: normal; white-space: nowrap; }
+.groups.spotnet th { white-space: nowrap; }
 .cat { display: inline-block; min-width: 58px; text-align: center; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #fff; border-radius: 3px; padding: 2px 5px; background: var(--other); }
 .c-image { background: var(--image); } .c-sound { background: var(--sound); } .c-games { background: var(--games); }
 .c-apps { background: var(--apps); } .c-xxx { background: var(--xxx); } .c-other { background: var(--other); }

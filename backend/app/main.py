@@ -12,9 +12,9 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 
 from . import fts, newznab as nz
-from . import downloader, scanner
+from . import downloader, scanner, spotnet
 from .db import SessionLocal, init_db
-from .models import Collection, CollectionChunk, Group, Release, User
+from .models import Collection, CollectionChunk, Group, Release, SpotComment, User
 from .nzb import build_nzb
 
 
@@ -98,6 +98,11 @@ def newznab_api(request: Request, db=Depends(get_db)):
             return xml(nz.error_xml(300, "No such item"))
         if t == "details":
             return xml(nz.rss_xml([rel], 1, 0, base, user.api_key))
+        try:
+            spotnet.ensure_nzb(db, rel)  # a spot's NZB is downloaded on its first grab
+        except Exception as e:
+            db.rollback()
+            return xml(nz.error_xml(300, f"NZB not available: {e}"))
         rel.grabs += 1
         db.commit()
         return Response(
@@ -139,6 +144,8 @@ def _summary(r: Release) -> dict:
         "group": r.group_name, "poster": r.poster, "title": r.meta_title or r.title, "year": r.year,
         "poster_url": r.poster_url, "rating": r.rating, "season": r.season, "episode": r.episode,
         **{f: getattr(r, f) for f in INFO_FIELDS},
+        "spot": bool(r.spot_msgid), "spot_comments": r.spot_comments, "spot_rating": r.spot_rating,
+        "spot_reports": r.spot_reports, "spot_tag": r.spot_tag,
     }
 
 
@@ -190,7 +197,15 @@ def web_release(guid: str, user: User = Depends(current_user), db=Depends(get_db
         **_summary(r),
         "title": r.meta_title or r.title or r.name,
         "overview": r.overview, "imdbid": r.imdbid, "tvdbid": r.tvdbid, "tmdbid": r.tmdbid, "nfo": r.nfo,
-        "website": r.website,
+        "website": r.website, "spot_description": r.spot_description, "spotter_id": r.spotter_id,
+        "spot_msgid": r.spot_msgid,
+        "comments": [
+            {"poster": c.poster, "posted": c.posted.isoformat() + "Z", "rating": c.rating or None, "body": c.body,
+             "spotter_id": c.spotter_id}
+            for c in (db.scalars(select(SpotComment).where(SpotComment.spot_msgid == r.spot_msgid,
+                                                           SpotComment.verified.is_(True))
+                                .order_by(SpotComment.posted).limit(200)) if r.spot_msgid else [])
+        ],
         "file_list": [
             {"name": fd["name"], "parts": len(fd["parts"]), "total": fd["total"],
              "size": sum(p[2] for p in fd["parts"])}
@@ -205,8 +220,10 @@ def send_to_downloader(guid: str, user: User = Depends(current_user), db=Depends
     if not r:
         raise HTTPException(404, "No such release")
     try:
+        spotnet.ensure_nzb(db, r)
         downloader.send(build_nzb(r), r.name, r.category)
     except Exception as e:
+        db.rollback()
         raise HTTPException(502, str(e))
     r.grabs += 1
     db.commit()
@@ -314,6 +331,12 @@ def pull(body: PullIn, admin: User = Depends(admin_user), db=Depends(get_db)):
             raise HTTPException(404, f"Unknown group: {', '.join(missing)}")
     scanner.request_pull(names or None)
     return scanner.status()["scanner"]
+
+
+@app.get("/web/spotnet")
+def spotnet_status(admin: User = Depends(admin_user), db=Depends(get_db)):
+    """Spotnet groups (spots, comments, reports): how far they were read, spots indexed, spots removed."""
+    return spotnet.status(db)
 
 
 @app.get("/web/jobs")

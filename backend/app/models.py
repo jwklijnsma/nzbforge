@@ -101,3 +101,59 @@ class Release(Base):
     edition: Mapped[str | None] = mapped_column(String(128), nullable=True)
     release_group: Mapped[str | None] = mapped_column(String(32), nullable=True)
     info_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # Spotnet spots (spotnet.py); empty for releases built from binary headers. A spot's NZB is fetched
+    # the first time it is downloaded, then kept in files_data like any other release.
+    spot_msgid: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    spot_nzb: Mapped[list | None] = mapped_column(JSON, nullable=True)        # NZB article ids in alt.binaries.ftd
+    spot_tag: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    spot_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    spotter_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    spot_full_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # full spot (HEAD) read
+    spot_comments: Mapped[int | None] = mapped_column(nullable=True)
+    spot_rating: Mapped[float | None] = mapped_column(Float, nullable=True)  # average of the comments' 1-10
+    spot_reports: Mapped[int | None] = mapped_column(nullable=True)
+
+
+class SpotnetState(Base):
+    """Where each Spotnet group (spots, comments, reports) was read up to."""
+    __tablename__ = "spotnet_state"
+    name: Mapped[str] = mapped_column(String(16), primary_key=True)    # spots / comments / reports
+    group: Mapped[str] = mapped_column(String(255))
+    last_article: Mapped[int] = mapped_column(BigInteger, default=0)
+    server_first: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    server_last: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    scanned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    found: Mapped[int] = mapped_column(BigInteger, default=0)          # spots/comments/reports stored so far
+
+
+class SpotComment(Base):
+    __tablename__ = "spot_comments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    msgid: Mapped[str] = mapped_column(String(255), unique=True)
+    spot_msgid: Mapped[str] = mapped_column(String(255), index=True)
+    posted: Mapped[datetime] = mapped_column(DateTime)
+    rating: Mapped[int] = mapped_column(default=0)                     # 1-10, 0 = none
+    poster: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    spotter_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # None: article not read yet
+
+
+class SpotReport(Base):
+    """Spam report from free.willey."""
+    __tablename__ = "spot_reports"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    msgid: Mapped[str] = mapped_column(String(255), unique=True)
+    spot_msgid: Mapped[str] = mapped_column(String(255), index=True)
+    reporter: Mapped[str] = mapped_column(String(255))
+    keyword: Mapped[str] = mapped_column(String(32))
+
+
+class SpotBlock(Base):
+    """Spots that are never (again) indexed: removed by a moderator or the spotter, or reported too often."""
+    __tablename__ = "spot_blocks"
+    msgid: Mapped[str] = mapped_column(String(255), primary_key=True)
+    reason: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime)

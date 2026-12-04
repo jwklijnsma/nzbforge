@@ -245,8 +245,8 @@ class NNTP:
     def _multiline_bytes(self):
         return _lines(self.r.until(b"\r\n.\r\n", start_marker=b".\r\n"))
 
-    def _multiline(self):
-        return [line.decode("utf-8", "replace") for line in self._multiline_bytes()]
+    def _multiline(self, encoding="utf-8"):
+        return [line.decode(encoding, "replace") for line in self._multiline_bytes()]
 
     def group(self, name):
         code, msg = self.cmd(f"GROUP {name}")
@@ -255,16 +255,17 @@ class NNTP:
         _, first, last, _ = msg.split()[:4]
         return int(first), int(last)
 
-    def xover(self, a, b):
+    def xover(self, a, b, encoding="utf-8"):
+        """Overview lines. encoding="latin-1" keeps every byte (Spotnet signatures are over the raw bytes)."""
         code, msg = self.cmd(f"XOVER {a}-{b}")
         if code != 224:
             raise RuntimeError(f"XOVER: {code} {msg}")
         # Overview lines start with an article number; a zlib (0x78) or gzip (0x1f) byte means compressed.
         if self.r.peek(1) in (b"\x78", b"\x1f"):
-            return self._compressed_multiline()
-        return self._multiline()
+            return self._compressed_multiline(encoding)
+        return self._multiline(encoding)
 
-    def _compressed_multiline(self):
+    def _compressed_multiline(self, encoding="utf-8"):
         """zlib/gzip stream (usually followed by '.\\r\\n'); inside it the usual dot-terminated lines.
 
         Providers differ in how they end it: a closed stream plus '.\\r\\n', a closed stream only, or a
@@ -295,7 +296,7 @@ class NNTP:
             text = text[:-3]
         elif text == b".\r\n":
             text = b""
-        return [line.decode("utf-8", "replace") for line in _lines(text)]
+        return [line.decode(encoding, "replace") for line in _lines(text)]
 
     def list_active(self, pattern="*"):
         """[(name, first, last, flag)] from LIST ACTIVE (falls back to plain LIST)."""
@@ -317,6 +318,20 @@ class NNTP:
     def body(self, msgid):
         code, _ = self.cmd(f"BODY <{msgid.strip('<>')}>")
         return self._multiline_bytes() if code == 222 else None
+
+    def head(self, msgid):
+        """Header lines (bytes) of an article, or None when the server doesn't have it."""
+        code, _ = self.cmd(f"HEAD <{msgid.strip('<>')}>")
+        return self._multiline_bytes() if code == 221 else None
+
+    def article(self, msgid):
+        """(header lines, body lines) as bytes, or None when the server doesn't have it."""
+        code, _ = self.cmd(f"ARTICLE <{msgid.strip('<>')}>")
+        if code != 220:
+            return None
+        lines = self._multiline_bytes()
+        cut = lines.index(b"") if b"" in lines else len(lines)
+        return lines[:cut], lines[cut + 1:]
 
     def ping(self, timeout=10):
         """Cheap round trip (DATE) to check an idle connection wasn't dropped by the provider."""
@@ -1134,6 +1149,10 @@ def scan_pass(only=None):
                         state["last_post"] = time.monotonic()
 
             scan_groups(pool, db, groups, done=done, tick=tick)
+            if not only:
+                from . import spotnet  # imports this module
+                if spotnet.enabled():
+                    spotnet.pull(pool, db, summary)
             _postprocess(pool, db, summary)
             pool.close()
             enricher.stop.set()

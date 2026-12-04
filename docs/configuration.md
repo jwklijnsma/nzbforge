@@ -51,6 +51,21 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `ENRICH_PER_PASS` | `1000` | Releases looked up per processing round. |
 | `ENRICH_WORKERS` | `8` | Parallel lookups. Each site's rate limit is respected anyway (TVmaze 2/s, TMDB 20/s, Cinemeta 5/s). |
 
+## Spotnet
+Real Spotnet spots, comments and spam reports; see [Spotnet](spotnet.md) for what each does.
+
+| Option | Default | What it does |
+|---|---|---|
+| `SPOTNET` | `0` | `1` = read Spotnet on every full scan pass (needs `NNTP_HOST`). |
+| `SPOTNET_DAYS` | `30` | First pull of each Spotnet group starts this many days back. `0` = `INITIAL_ARTICLES` back. |
+| `SPOTNET_FULL_PER_PASS` | `500` | Full spots (description, image, NZB ids) read per pass. |
+| `SPOTNET_COMMENTS_PER_PASS` | `500` | Comments read and checked per pass. `0` = no comments. |
+| `SPOTNET_REPORT_LIMIT` | `2` | Remove a spot once this many different posters reported it. `0` = never. |
+| `SPOTNET_SPOT_GROUP` | `free.pt` | Spots. |
+| `SPOTNET_NZB_GROUP` | `alt.binaries.ftd` | NZBs. |
+| `SPOTNET_COMMENT_GROUP` | `free.usenet` | Comments. |
+| `SPOTNET_REPORT_GROUP` | `free.willey` | Spam reports. |
+
 ## Send to downloader (NZBGet / SABnzbd)
 Shows a **Send** button in the spot list and spot view.
 
