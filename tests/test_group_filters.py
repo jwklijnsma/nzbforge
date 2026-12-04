@@ -179,3 +179,53 @@ def test_new_group_starts_at_initial_days(monkeypatch):
             pool.close()
         assert 2880 <= headers <= 2880 + 1000 and g.last_article == Dated.LAST and g.active
         _drop(db, [g])
+
+
+def test_group_far_behind_catches_up(monkeypatch):
+    monkeypatch.setattr(scanner, "NNTP", Dated)
+    monkeypatch.setattr(scanner, "CATCH_UP_DAYS", 1)
+    monkeypatch.setattr(scanner, "BATCH", 5000)
+    with SessionLocal() as db:
+        behind = Group(name="alt.binaries.f.behind", last_article=1000)             # ~1.4M headers behind
+        close = Group(name="alt.binaries.f.close", last_article=Dated.LAST - 500)   # nearly up to date
+        db.add_all([behind, close])
+        db.commit()
+        pool = scanner.Pool(2)
+        try:
+            headers = scanner.scan_groups(pool, db, [behind, close])
+        finally:
+            pool.close()
+        assert behind.last_article == close.last_article == Dated.LAST
+        assert headers <= 1440 + 1000 + 500  # one day of the far one, the 500 of the near one
+        _drop(db, [behind, close])
+
+    monkeypatch.setattr(scanner, "CATCH_UP_DAYS", 0)  # off: a group behind reads all it missed
+    with SessionLocal() as db:
+        g = Group(name="alt.binaries.f.behind2", last_article=Dated.LAST - 20_000)
+        db.add(g)
+        db.commit()
+        pool = scanner.Pool(2)
+        try:
+            assert scanner.scan_groups(pool, db, [g]) == 20_000
+        finally:
+            pool.close()
+        _drop(db, [g])
+
+
+def test_health_check(monkeypatch):
+    from app import health
+
+    class Answer:
+        status = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(health.urllib.request, "urlopen", lambda url, timeout: Answer())
+    assert health.main() == 0
+
+    def down(url, timeout):
+        raise OSError("connection refused")
+    monkeypatch.setattr(health.urllib.request, "urlopen", down)
+    assert health.main() == 1
