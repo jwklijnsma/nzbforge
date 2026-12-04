@@ -10,6 +10,9 @@
   provider carries). **Popular groups only** does the same and switches off every other group; nothing is deleted,
   and you can switch any group on again. Pulling 50 good groups is far faster than thousands of mostly dead ones.
 - Set `INITIAL_DAYS` (e.g. `7`) to start new groups at a date, as Spotweb does, instead of a number of headers.
+- Set `CATCH_UP_DAYS` (e.g. `7`) to let groups that are far behind jump ahead to that date instead of reading
+  everything they missed (a group billions of headers behind would otherwise take days). What lies in between is
+  not indexed.
 - Groups are switched off by themselves when they are not worth pulling, shown as *Skipped* with the reason:
   a group never pulled whose newest post is older than `SKIP_STALE_DAYS` (30) days is not backfilled at all, and a
   group where fewer than 1% of the first `SKIP_JUNK_AFTER` (50,000) headers are binary posts is stopped. Switching
