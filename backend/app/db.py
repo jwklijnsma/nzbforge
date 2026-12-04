@@ -47,3 +47,4 @@ def _add_missing_columns():
         # batch lookup of collections by name (scanner.ingest)
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_collections_group_base ON collections (group_id, base)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_releases_title ON releases (title)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_releases_spot_msgid ON releases (spot_msgid)"))
