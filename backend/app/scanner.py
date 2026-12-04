@@ -40,6 +40,10 @@ INITIAL = int(os.getenv("INITIAL_ARTICLES", "200000"))
 # Like Spotweb's "retrieve newer than": a group never pulled starts at its first article of this many days
 # ago (found by a binary search on article numbers). With INITIAL_ARTICLES as well, the nearer start wins.
 INITIAL_DAYS = float(os.getenv("INITIAL_DAYS", "0"))
+# A group already pulled but far behind (its next header older than this many days) jumps ahead to that
+# date, as Spotweb only keeps up with its retention. Headers in between are not read. 0 = off.
+CATCH_UP_DAYS = float(os.getenv("CATCH_UP_DAYS", "0"))
+CATCH_UP_MIN = 100_000  # only groups at least this many headers behind are looked at
 INTERVAL = int(os.getenv("SCAN_INTERVAL", "300"))
 MIN_COMPLETION = float(os.getenv("MIN_COMPLETION", "0.90"))
 EXPIRE_DAYS = int(os.getenv("EXPIRE_DAYS", "3"))
@@ -471,13 +475,20 @@ class Pool:
     def group(self, name):
         return self.group_info(name).result()
 
-    def group_info(self, name, newest=False):
-        """Future for (first, last) of a group, or (first, last, date of the newest post) with newest=True;
-        the connection stays in that group for the XOVERs."""
+    def group_info(self, name, newest=False, position=0):
+        """Future for (first, last) of a group, or (first, last, newest post date, start article) with
+        newest=True (a group never pulled) or a `position` far behind (CATCH_UP_DAYS); the connection stays
+        in that group for the XOVERs."""
         def run(c):
             c.current_group = None
             first, last = c.group(name)
             c.current_group = name
+            if position and CATCH_UP_DAYS and last - position > CATCH_UP_MIN:
+                since = datetime.utcnow() - timedelta(days=CATCH_UP_DAYS)
+                d = _date_near(c, max(first, position + 1), last)
+                if d and d < since:
+                    return first, last, None, article_at(c, max(first, position + 1), last, since)
+                return first, last
             if not newest:
                 return first, last
             date = _newest_date(c, first, last)
@@ -945,7 +956,7 @@ def scan_groups(pool, db, groups, done=None, tick=None):
         while len(jobs) < len(groups) and len(jobs) < sub + lookahead:
             g = groups[len(jobs)]
             jobs.append(_Job(g, pool.group_info(g.name, newest=bool(SKIP_STALE_DAYS or INITIAL_DAYS)
-                                                and not g.last_article)))
+                                                and not g.last_article, position=g.last_article)))
 
     def plan(job):
         g = job.g
@@ -967,6 +978,10 @@ def scan_groups(pool, db, groups, done=None, tick=None):
             return
         if g.last_article > last:  # provider reset numbering
             g.last_article = 0
+        if g.last_article and start and start > g.last_article + 1:
+            log.info("%s: %d headers behind; catching up to %.0f days ago (CATCH_UP_DAYS), at article %d",
+                     g.name, last - g.last_article, CATCH_UP_DAYS, start)
+            g.last_article = start - 1
         job.a = g.last_article + 1 if g.last_article else max(first, last - INITIAL, start or first)
         job.last = last
         job.ranges = deque((x, min(x + BATCH - 1, last)) for x in range(job.a, last + 1, BATCH))
