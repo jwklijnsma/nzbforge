@@ -2,7 +2,9 @@
                   | import-groups [PATTERN|popular] [--min-articles N] [--only]
                                        (default: alt.binaries.* with >= 1 article; popular: the busy groups;
                                         --only: switch off every other group)
-                  | create-user NAME [--admin] | list"""
+                  | create-user NAME [--admin] | list
+                  | reindex [--since YYYY-MM-DD] [--category N]   (current parser over existing releases)
+                  | cleanup                                      (retention, junk, database tidying now)"""
 import secrets
 import sys
 
@@ -45,6 +47,22 @@ def main():
             db.add(User(username=rest[0], api_key=key, is_admin="--admin" in rest))
             db.commit()
             print(f"{rest[0]} API key: {key}")
+        elif cmd == "reindex":
+            import logging
+            from datetime import datetime
+
+            from .scanner import reindex
+            logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+            since = datetime.fromisoformat(rest[rest.index("--since") + 1]) if "--since" in rest else None
+            cat = int(rest[rest.index("--category") + 1]) if "--category" in rest else None
+            seen, changed = reindex(db, since, cat)
+            print(f"{seen} releases looked at, {changed} changed")
+        elif cmd == "cleanup":
+            import logging
+
+            from .cleanup import run
+            logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+            print(run(db))
         elif cmd == "list":
             for g in db.scalars(select(Group)):
                 print("group", g.name, g.last_article)

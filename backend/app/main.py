@@ -2,6 +2,8 @@ import asyncio
 import faulthandler
 import os
 import secrets
+import threading
+from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 
 from . import fts, newznab as nz
-from . import downloader, scanner, spotnet
+from . import cleanup, downloader, scanner, spotnet
 from .db import SessionLocal, init_db
 from .models import Collection, CollectionChunk, Group, Release, SpotComment, User
 from .nzb import build_nzb
@@ -33,6 +35,7 @@ async def _watchdog(stall=30):
 async def lifespan(app: FastAPI):
     init_db()
     fts.setup()  # word index for search; on a big existing database it is built in the background
+    maint_stop = cleanup.start_background()  # daily retention/junk cleanup and database tidying
     with SessionLocal() as db:
         if not db.scalar(select(func.count()).select_from(User)):
             key = os.getenv("ADMIN_KEY") or secrets.token_hex(16)
@@ -43,6 +46,8 @@ async def lifespan(app: FastAPI):
     stop = scanner.start_background() if scanner.enabled() else None
     watchdog = asyncio.create_task(_watchdog())
     yield
+    if maint_stop:
+        maint_stop.set()
     watchdog.cancel()
     faulthandler.cancel_dump_traceback_later()
     if stop:
@@ -126,6 +131,44 @@ def admin_user(user: User = Depends(current_user)) -> User:
     if not user.is_admin:
         raise HTTPException(403, "Admin only")
     return user
+
+
+# ---------- maintenance (admin) ----------
+_maint = {"running": None, "last": None}
+
+
+def _maint_run(name, fn):
+    def go():
+        try:
+            with SessionLocal() as db:
+                _maint["last"] = {"job": name, "result": fn(db), "at": datetime.utcnow().isoformat() + "Z"}
+        except Exception as e:
+            _maint["last"] = {"job": name, "error": str(e), "at": datetime.utcnow().isoformat() + "Z"}
+        finally:
+            _maint["running"] = None
+    if _maint["running"]:
+        raise HTTPException(409, f"{_maint['running']} is still running")
+    _maint["running"] = name
+    threading.Thread(target=go, name=f"maint-{name}", daemon=True).start()
+    return {"started": name}
+
+
+@app.post("/web/maintenance/reindex")
+def web_reindex(since: str | None = None, category: int | None = None, admin: User = Depends(admin_user)):
+    """Run the current parser over existing releases (after a parser improvement)."""
+    when = datetime.fromisoformat(since) if since else None
+    return _maint_run("reindex", lambda db: dict(zip(("seen", "changed"), scanner.reindex(db, when, category))))
+
+
+@app.post("/web/maintenance/cleanup")
+def web_cleanup(admin: User = Depends(admin_user)):
+    """Retention, junk releases and database tidying now, instead of at MAINTENANCE_AT."""
+    return _maint_run("cleanup", cleanup.run)
+
+
+@app.get("/web/maintenance")
+def web_maintenance(admin: User = Depends(admin_user), db=Depends(get_db)):
+    return {**_maint, **cleanup.stats(db)}
 
 
 @app.get("/web/me")
