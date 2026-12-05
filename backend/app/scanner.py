@@ -9,6 +9,7 @@ import hashlib
 import logging
 import os
 import queue
+import re
 import select as selectmod
 import socket
 import ssl
@@ -24,6 +25,7 @@ from sqlalchemy import delete, insert, select, text
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
 
+from . import cleanup
 from .db import SessionLocal, init_db
 from .models import Collection, CollectionChunk, Group, Release
 from .enrich import enrich_pending
@@ -668,6 +670,9 @@ def make_release(db, col, group_name, data=None):
         for n, f in sorted(data.items())
     ]
     cat, season, episode = categorize(col.base, file_exts(files_data))
+    if (not IMPORT_ADULT and 6000 <= cat < 7000) or (cleanup.SKIP_OBFUSCATED and 7000 <= cat < 8000
+                                                     and cleanup.is_obfuscated(col.base)):
+        return False  # not wanted (IMPORT_ADULT=0) or only a random name (SKIP_OBFUSCATED=1)
     title, year = extract_title(col.base)
     size = sum(p[2] for fd in files_data for p in fd["parts"])
     files = sum(1 for n in data if not n.lower().endswith(".par2")) or 1
@@ -693,8 +698,47 @@ def tag_pending(db, limit=5000):
     return len(rows)
 
 
+def reindex(db, since=None, category=None, chunk=5000):
+    """Run the current parser over existing releases (like Spottarr's reindex): category, season/episode,
+    title/year and the Spotweb details. Releases whose title changes get a fresh metadata lookup. Spots keep
+    the category Spotnet gave them. Returns (looked at, changed)."""
+    start = seen = changed = 0
+    while True:
+        q = select(Release).where(Release.id > start).order_by(Release.id).limit(chunk)
+        if since:
+            q = q.where(Release.posted >= since)
+        if category:
+            q = q.where(Release.category.between(category, category + 999) if category % 1000 == 0
+                        else Release.category == category)
+        rows = db.scalars(q).all()
+        if not rows:
+            break
+        start = rows[-1].id
+        for r in rows:
+            before = (r.category, r.season, r.episode, r.title, r.year)
+            if not r.spot_msgid:
+                r.category, r.season, r.episode = categorize(r.name, file_exts(r.files_data))
+            r.title, r.year = extract_title(re.sub(r"[()\[\]{}]", " ", r.name) if r.spot_msgid else r.name)
+            for k, v in release_info(r.name).items():
+                setattr(r, k, v)
+            if (r.category, r.season, r.episode, r.title, r.year) != before:
+                changed += 1
+                if r.title != before[3] or r.year != before[4]:
+                    r.enriched_at = None  # look the new title up again
+        seen += len(rows)
+        db.commit()
+        db.expunge_all()
+    log.info("reindex: %d releases, %d changed", seen, changed)
+    return seen, changed
+
+
 FINALIZE_SECONDS = int(os.getenv("FINALIZE_SECONDS", "60"))  # time budget per round; continues next round
 EXPIRE_BEHIND_HOURS = float(os.getenv("EXPIRE_BEHIND_HOURS", "6"))  # pull this far past it: no more parts come
+# Hard cap: a collection older than this (by its newest part) is dropped, complete or not, so the table
+# can't grow without end. 0 = off.
+COLLECTION_MAX_DAYS = float(os.getenv("COLLECTION_MAX_DAYS", "0"))
+IMPORT_ADULT = os.getenv("IMPORT_ADULT", "1").strip().lower() in ("1", "true", "yes", "on")
+BINARIES = os.getenv("BINARIES", "1").strip().lower() in ("1", "true", "yes", "on")  # pull alt.binaries groups
 _SQLITE = (os.getenv("DATABASE_URL", "sqlite:///./nzbforge.db")).startswith("sqlite")
 
 # Per collection, computed by SQLite from the stored JSON (C speed, no Python objects): parts wanted, files,
@@ -724,6 +768,8 @@ def _verdict(now, updated, pulled_to, have, want, nfiles, nmain, set_total):
             (comp >= MIN_COMPLETION and nmain and idle > timedelta(hours=2) and behind > timedelta(hours=2)):
         return "ready"
     if idle > timedelta(days=EXPIRE_DAYS) and behind > timedelta(hours=EXPIRE_BEHIND_HOURS):
+        return "stale"
+    if COLLECTION_MAX_DAYS and idle > timedelta(days=COLLECTION_MAX_DAYS):
         return "stale"
     return None
 
@@ -1175,7 +1221,7 @@ def scan_pass(only=None):
         with SessionLocal() as db:
             q = select(Group).order_by(Group.name)
             q = q.where(Group.name.in_(only)) if only else q.where(Group.active)
-            groups = db.scalars(q).all()
+            groups = db.scalars(q).all() if (only or BINARIES) else []  # BINARIES=0: Spotnet only
             state = {"last_post": time.monotonic(), "net_fails": 0, "busy": False}
 
             def done(i, g, headers, err):

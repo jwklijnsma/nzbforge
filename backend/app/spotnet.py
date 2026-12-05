@@ -530,7 +530,10 @@ def store_spots(db, lines, since=None) -> int:
     for sp in spots:
         if sp["msgid"] not in skip:
             skip.add(sp["msgid"])
-            db.add(make_release(sp, sp["posted"]))
+            rel = make_release(sp, sp["posted"])
+            if not scanner.IMPORT_ADULT and 6000 <= rel.category < 7000:
+                continue  # IMPORT_ADULT=0, like Spottarr's IMPORTADULTCONTENT=false
+            db.add(rel)
             added += 1
     db.flush()
     for cmd in commands:

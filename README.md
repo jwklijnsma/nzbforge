@@ -91,6 +91,18 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `ENRICH_PER_PASS` | `1000` | Releases looked up per processing round. |
 | `ENRICH_WORKERS` | `8` | Parallel lookups. Each site's rate limit is respected anyway (TVmaze 2/s, TMDB 20/s, Cinemeta 5/s). |
 
+### Retention and cleanup
+| Option | Default | What it does |
+|---|---|---|
+| `PROFILE` | `full` | `spotnet`: Spotnet only, a year of spots: light and Spotweb-like. |
+| `RETENTION_DAYS` | `0` | Delete releases older than this. `0` = keep everything. |
+| `SKIP_OBFUSCATED` | `0` | `1`: no releases whose whole name is a random string, and remove those already there. |
+| `IMPORT_ADULT` | `1` | `0`: skip adult releases and spots. |
+| `COLLECTION_MAX_DAYS` | `0` | Drop collections older than this, complete or not. |
+| `MAINTENANCE_AT` | `04:30` | Daily cleanup and database tidying. |
+
+Details, `cleanup` and `reindex`: [docs/maintenance.md](docs/maintenance.md).
+
 ### Send to downloader (NZBGet / SABnzbd)
 Shows a **Send** button in the spot list and spot view.
 

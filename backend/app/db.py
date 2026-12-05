@@ -18,6 +18,7 @@ if URL.startswith("sqlite"):
         cur = dbapi_conn.cursor()
         for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "cache_size=-131072", "temp_store=MEMORY",
                        "journal_size_limit=536870912",  # WAL file back to <= 512 MB after a checkpoint
+                       "auto_vacuum=INCREMENTAL",  # new databases: freed space can be given back (cleanup.py)
                        "foreign_keys=ON"):  # deleting a collection also deletes its chunks
             cur.execute(f"PRAGMA {pragma}")
         cur.close()
