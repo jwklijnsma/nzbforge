@@ -28,6 +28,7 @@ nav = [
     { "Spotweb-style interface" = "spotweb.md" },
     { "Spotnet (real spots)" = "spotnet.md" },
     { "Release information" = "release-info.md" },
+    { "Maintenance" = "maintenance.md" },
   ] },
   { "Reference" = [
     { "How it works" = "how-it-works.md" },
