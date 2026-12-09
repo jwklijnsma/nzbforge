@@ -623,6 +623,30 @@ def _window(pool, st):
     return pool.submit(run).result()
 
 
+def _xover(pool, group, x, y, min_size=None):
+    """XOVER x-y of a Spotnet group. A range that keeps timing out (providers are slow on old articles of the
+    big free.usenet group) is fetched again as two halves, down to min_size; a piece that still fails is
+    skipped with a warning, so one bad range can't stop the group at the same article on every pass."""
+    min_size = min_size or max(100, scanner.BATCH // 16)
+    try:
+        return _xover_one(pool, group, x, y).result()
+    except RuntimeError as e:  # 423: no articles in that range
+        if not str(e).startswith("XOVER: 423"):
+            raise
+        return []
+    except (OSError, EOFError) as e:
+        if y - x + 1 <= min_size:
+            log.warning("spotnet %s: skipping %d-%d after %s: %s", group, x, y, type(e).__name__, e)
+            return []
+        mid = (x + y) // 2
+        log.info("spotnet %s: %d-%d failed (%s); fetching it in two halves", group, x, y, e)
+        return _xover(pool, group, x, mid, min_size) + _xover(pool, group, mid + 1, y, min_size)
+
+
+def _xover_one(pool, group, x, y):
+    return pool.submit(lambda c: c.xover(x, y, encoding="latin-1"), group)
+
+
 def pull_group(pool, db, name, store) -> int:
     """Read new articles of one Spotnet group with XOVER and hand each batch (in order) to store()."""
     st = _state(db, name)
@@ -651,14 +675,18 @@ def pull_group(pool, db, name, store) -> int:
         while ranges or inflight:
             while ranges and len(inflight) < max(2, pool.size):
                 x, y = ranges.popleft()
-                inflight.append((y, pool.submit(lambda c, x=x, y=y: c.xover(x, y, encoding="latin-1"), st.group)))
-            y, fut = inflight.popleft()
+                inflight.append((x, y, _xover_one(pool, st.group, x, y)))
+            x, y, fut = inflight.popleft()
             try:
                 lines = fut.result()
             except RuntimeError as e:  # 423: no articles in that range
                 if not str(e).startswith("XOVER: 423"):
                     raise
                 lines = []
+            except (OSError, EOFError) as e:  # timed out twice: split the range instead of failing the group
+                log.info("spotnet %s: %d-%d failed (%s); fetching it in two halves", st.group, x, y, e)
+                mid = (x + y) // 2
+                lines = _xover(pool, st.group, x, mid) + _xover(pool, st.group, mid + 1, y)
             n = store(db, lines)
             total += n
             st.found = (st.found or 0) + n
@@ -673,7 +701,7 @@ def pull_group(pool, db, name, store) -> int:
         db.commit()
         raise
     finally:
-        for _, fut in inflight:
+        for *_, fut in inflight:
             fut.cancel()
     st.scanned_at = datetime.utcnow()
     db.commit()
