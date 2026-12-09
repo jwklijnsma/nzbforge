@@ -292,3 +292,34 @@ def test_pull_group_reads_in_batches(client, monkeypatch):
     s = client.get("/web/spotnet", headers=H).json()
     spots = next(g for g in s["groups"] if g["name"] == "spots")
     assert spots["group"] == "free.pt" and spots["last_article"] == 104 and s["spots"] >= 5
+
+
+def test_pull_group_splits_ranges_that_time_out(client, monkeypatch):
+    """A big XOVER range that times out is fetched in halves; a small piece that keeps failing is skipped,
+    so the group moves on instead of stopping at the same article on every pass."""
+    numbers = [100, 150, 200, 250, 300, 450]
+    lines = [spot_overview(KEY, f"Ftdtest Split {n}", date=NOW, number=n)[0] for n in numbers]
+    asked = []
+
+    class Conn(FakeConn):
+        current_group = None
+
+        def group(self, name):
+            return 100, 499
+
+        def xover(self, a, b, encoding="utf-8"):
+            asked.append((a, b))
+            if b - a + 1 > 100 or a <= 450 <= b:  # big ranges and the piece with 450 time out
+                raise TimeoutError("The read operation timed out")
+            return [ln for ln in lines if a <= int(ln.split("\t")[0]) <= b]
+
+    monkeypatch.setattr(spotnet, "DAYS", 0)
+    monkeypatch.setattr(spotnet.scanner, "BATCH", 400)
+    with SessionLocal() as db:
+        if (old := db.get(SpotnetState, "spots")) is not None:  # left over from an earlier test
+            db.delete(old)
+            db.commit()
+        assert spotnet.pull_group(FakePool(Conn({})), db, "spots", spotnet.store_spots) == 5
+        st = db.get(SpotnetState, "spots")
+        assert (st.last_article, st.last_error) == (499, None)
+    assert asked[0] == (100, 499) and (400, 499) in asked  # halves, then the failing piece is given up
