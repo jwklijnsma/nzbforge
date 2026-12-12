@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
@@ -18,6 +18,7 @@ from . import cleanup, downloader, scanner, spotnet
 from .db import SessionLocal, init_db
 from .models import Collection, CollectionChunk, Group, Release, SpotComment, User
 from .nzb import build_nzb
+from .oidc import OIDC, OIDCError
 
 
 async def _watchdog(stall=30):
@@ -385,6 +386,76 @@ def spotnet_status(admin: User = Depends(admin_user), db=Depends(get_db)):
 @app.get("/web/jobs")
 def jobs(user: User = Depends(current_user)):
     return scanner.status()
+
+
+# ---------- single sign-on (optional OIDC, see oidc.py) ----------
+# The browser logs in at the provider, then fetches its own API key from /web/sso-key: the UI and
+# the NZB links keep working on API keys. Users are created on their first login; members of
+# NZBFORGE_OIDC_ADMIN_GROUPS are admin (set on every login).
+OIDC_CLIENT = OIDC.from_env("NZBFORGE", "nzbforge_session")
+SSO_ADMIN_GROUPS = {g.strip() for g in os.getenv("NZBFORGE_OIDC_ADMIN_GROUPS", "").split(",") if g.strip()}
+
+
+def _sso_off():
+    return Response("single sign-on is not configured", status_code=404, media_type="text/plain")
+
+
+@app.get("/web/sso")
+def sso_info():
+    return {"enabled": OIDC_CLIENT is not None}
+
+
+@app.get("/auth/login")
+def sso_login(next: str = "/"):  # noqa: A002 - query parameter name
+    if OIDC_CLIENT is None:
+        return _sso_off()
+    try:
+        return RedirectResponse(OIDC_CLIENT.login_url(next), status_code=302)
+    except (OIDCError, OSError, ValueError, KeyError):
+        return Response("login failed: the identity provider did not answer", status_code=502,
+                        media_type="text/plain")
+
+
+@app.get("/auth/callback")
+def sso_callback(request: Request):
+    if OIDC_CLIENT is None:
+        return _sso_off()
+    try:
+        sid, nxt = OIDC_CLIENT.callback(dict(request.query_params))
+    except OIDCError as e:
+        return Response(f"login failed: {e}", status_code=403, media_type="text/plain")
+    except (OSError, ValueError, KeyError):
+        return Response("login failed: the identity provider did not answer", status_code=502,
+                        media_type="text/plain")
+    r = RedirectResponse(nxt, status_code=302)
+    r.headers["Set-Cookie"] = OIDC_CLIENT.cookie_header(sid)
+    return r
+
+
+@app.get("/auth/logout")
+def sso_logout(request: Request):
+    if OIDC_CLIENT is None:
+        return _sso_off()
+    r = RedirectResponse(OIDC_CLIENT.logout(request.cookies.get(OIDC_CLIENT.cookie)), status_code=302)
+    r.headers["Set-Cookie"] = OIDC_CLIENT.cookie_header("", 0)
+    return r
+
+
+@app.get("/web/sso-key")
+def sso_key(request: Request, db=Depends(get_db)):
+    """The API key of the signed-in SSO user (created on the first login)."""
+    sess = OIDC_CLIENT.session(request.cookies.get(OIDC_CLIENT.cookie)) if OIDC_CLIENT else None
+    if not sess:
+        raise HTTPException(401, "not signed in")
+    user = db.scalar(select(User).where(User.username == sess["user"]))
+    admin = bool(SSO_ADMIN_GROUPS & set(sess.get("groups") or []))
+    if user is None:
+        user = User(username=sess["user"], api_key=secrets.token_hex(16), is_admin=admin)
+        db.add(user)
+    elif SSO_ADMIN_GROUPS:
+        user.is_admin = admin
+    db.commit()
+    return {"api_key": user.api_key, "username": user.username, "is_admin": user.is_admin}
 
 
 # Serve the built React app (run `npm run build` in frontend/). Mounted last so /api and /web win.

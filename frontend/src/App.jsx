@@ -47,6 +47,10 @@ function makeApi(key) {
 function SignIn({ onKey }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
+  const [sso, setSso] = useState(false);
+  useEffect(() => {
+    fetch("/web/sso").then((r) => r.json()).then((d) => setSso(!!d.enabled)).catch(() => {});
+  }, []);
   const submit = async () => {
     try {
       await makeApi(value.trim())("/web/me");
@@ -56,7 +60,8 @@ function SignIn({ onKey }) {
   return (
     <main className="signin">
       <h1>nzbforge</h1>
-      <p>Enter your API key to search the index.</p>
+      {sso && <p><a className="btn" href="/auth/login">Sign in with single sign-on</a></p>}
+      <p>{sso ? "Or enter" : "Enter"} your API key to search the index.</p>
       <input type="password" value={value} placeholder="API key" autoFocus
         onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} />
       <button onClick={submit}>Sign in</button>
@@ -704,10 +709,25 @@ export default function App() {
   const api = useMemo(() => makeApi(key), [key]);
   const [jobs, setJobs] = useJobs(api, tab === "admin", !!me);
 
+  // After a single sign-on login the session hands out this user's API key
+  useEffect(() => {
+    if (key) return;
+    fetch("/web/sso-key").then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d && d.api_key) { localStorage.setItem("nzbforge-key", d.api_key); setKey(d.api_key); } })
+      .catch(() => {});
+  }, [key]);
+
   useEffect(() => {
     if (!key) return;
     api("/web/me").then(setMe).catch(() => { localStorage.removeItem("nzbforge-key"); setKey(""); });
   }, [api, key]);
+
+  // With single sign-on, signing out also ends the session (else the key comes straight back)
+  const signOut = () => {
+    localStorage.removeItem("nzbforge-key");
+    fetch("/web/sso").then((r) => r.json()).catch(() => ({}))
+      .then((d) => { if (d && d.enabled) window.location.href = "/auth/logout"; else { setKey(""); setMe(null); } });
+  };
 
   if (!key) return <SignIn onKey={(k) => { localStorage.setItem("nzbforge-key", k); setKey(k); }} />;
   if (!me) return null;
@@ -726,7 +746,7 @@ export default function App() {
         <nav>
           <button className={tab === "spots" ? "on" : ""} onClick={() => setTab("spots")}>Spots</button>
           {me.is_admin && <button className={tab === "admin" ? "on" : ""} onClick={() => setTab("admin")}>Admin</button>}
-          <button onClick={() => { localStorage.removeItem("nzbforge-key"); setKey(""); setMe(null); }}>Sign out ({me.username})</button>
+          <button onClick={signOut}>Sign out ({me.username})</button>
         </nav>
       </header>
       {tab === "spots" ? <Spots api={api} apiKey={key} me={me} q={q} /> : <div className="adminwrap"><Admin api={api} apiKey={key} jobs={jobs} setJobs={setJobs} /></div>}
