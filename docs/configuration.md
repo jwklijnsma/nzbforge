@@ -77,7 +77,7 @@ Keep the database in check, like Spottarr's cleanup job. See [Maintenance](maint
 | `BINARIES` | `1` | `0`: don't pull alt.binaries groups in a full pass (Spotnet only). A group pulled by hand still works. |
 | `RETENTION_DAYS` | `0` | Delete releases (and Spotnet comments and reports) posted longer ago than this. `0` = keep everything. |
 | `SKIP_OBFUSCATED` | `0` | `1`: no releases whose whole name is a random string (Sonarr/Radarr and search can't find them); the cleanup also removes those already there. Spots are never affected. |
-| `IMPORT_ADULT` | `1` | `0`: skip adult (6000) releases and spots, like Spottarr's `IMPORTADULTCONTENT=false`. |
+| `IMPORT_ADULT` | `1` | `0`: skip adult (6000) releases and spots, like Spottarr's `IMPORTADULTCONTENT=false`; the cleanup also removes those already there (with their Spotnet comments and reports). |
 | `COLLECTION_MAX_DAYS` | `0` | Drop any collection older than this, complete or not, so the collections table can't grow without end. `0` = off. |
 | `MAINTENANCE_AT` | `04:30` | Daily (server time): retention, junk removal, `ANALYZE`, WAL checkpoint, and freed space back to the disk where possible. Empty = off. |
 | `MAINTENANCE_VACUUM` | `0` | `1`: also a full `VACUUM` when there is enough free disk (about the database's size). It blocks writes while it runs. |
