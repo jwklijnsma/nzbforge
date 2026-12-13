@@ -5,6 +5,8 @@ Like Spottarr's cleanup job. All off by default except the maintenance itself (w
     RETENTION_DAYS=180       delete releases (and Spotnet comments/reports) posted longer ago than this
     SKIP_OBFUSCATED=1        no releases whose name is only a random string (Sonarr/Radarr and search can't
                              find them anyway); the cleanup also removes those already there
+    IMPORT_ADULT=0           (scanner setting) no adult releases or spots; the cleanup also removes those
+                             already there, with their Spotnet comments and reports
     MAINTENANCE_AT=04:30     daily, server time: cleanup, then ANALYZE/optimize, WAL checkpoint, and giving
                              freed space back to the disk where the database allows it
     MAINTENANCE_VACUUM=1     also a full VACUUM when the disk has room for it (blocks writes while it runs)
@@ -91,6 +93,29 @@ def drop_obfuscated(db, budget=600):
     return gone
 
 
+def drop_adult(db, budget=3600):
+    """With IMPORT_ADULT=0, also remove the adult (6000) releases and spots that are already there."""
+    from . import scanner  # scanner imports this module
+    if scanner.IMPORT_ADULT:
+        return 0
+    adult = [Release.category.between(6000, 6999)]
+    t0, gone = time.monotonic(), 0
+    while time.monotonic() - t0 < budget:
+        rows = db.execute(select(Release.id, Release.spot_msgid).where(*adult).limit(CHUNK)).all()
+        if not rows:
+            break
+        spots = [m for _, m in rows if m]
+        if spots:
+            db.execute(delete(SpotComment).where(SpotComment.spot_msgid.in_(spots)))
+            db.execute(delete(SpotReport).where(SpotReport.spot_msgid.in_(spots)))
+        db.execute(delete(Release).where(Release.id.in_([i for i, _ in rows])))  # word index follows by trigger
+        db.commit()
+        gone += len(rows)
+    if gone:
+        log.info("cleanup: deleted %d adult releases and spots (IMPORT_ADULT=0)", gone)
+    return gone
+
+
 def optimize():
     """ANALYZE/optimize, WAL checkpoint, free pages back to the disk (SQLite)."""
     if not SQLITE:
@@ -119,11 +144,11 @@ def optimize():
 
 
 def run(db=None):
-    """One maintenance round: retention, junk, then database tidying. Returns what was deleted."""
+    """One maintenance round: retention, junk, adult (when off), then database tidying. Returns what was deleted."""
     own = db is None
     db = db or SessionLocal()
     try:
-        out = {"retention": apply_retention(db), "obfuscated": drop_obfuscated(db)}
+        out = {"retention": apply_retention(db), "obfuscated": drop_obfuscated(db), "adult": drop_adult(db)}
     finally:
         if own:
             db.close()
