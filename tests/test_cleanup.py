@@ -40,11 +40,35 @@ def test_retention_and_junk_cleanup(client, monkeypatch):
                     rel("7" * 40, "aaaaaaaaaaaaaaaaaaaaaaaaaaaa1234", 2, category=7010, spot="<s@spot>")])
         db.commit()
         out = cleanup.run(db)
-        assert out == {"retention": 2, "obfuscated": 2}
+        assert out == {"retention": 2, "obfuscated": 2, "adult": 0}
         left = {r.guid[0] for r in db.query(Release).filter(Release.group_name == "alt.binaries.c")}
         assert left == {"2", "6", "7"}  # a spot keeps its name even when it looks random
         names = [i["name"] for i in client.get("/web/search", params={"q": "old film"}, headers=H).json()["items"]]
         assert "Old.Film.2001.720p-CLN" not in names  # the word index followed the delete
+        db.query(Release).filter(Release.group_name == "alt.binaries.c").delete()
+        db.commit()
+
+
+def test_cleanup_drops_adult_when_off(monkeypatch):
+    from app.models import SpotComment, SpotReport
+    monkeypatch.setattr(cleanup, "CHUNK", 2)  # several chunks
+    rows = [rel("a" * 40, "Adult.Clip.2020.1080p", 1, category=6000),
+            rel("b" * 40, "Adult.Clip.2021.2160p", 1, category=6040),
+            rel("c" * 40, "Adult Spot Title", 1, category=6000, spot="<adult@spot>"),
+            rel("d" * 40, "Normal.Film.2020.1080p", 1, category=2040)]
+    with SessionLocal() as db:
+        db.add_all(rows)
+        db.add(SpotComment(msgid="<c1@spot>", spot_msgid="<adult@spot>", poster="p", body="b",
+                           posted=datetime.utcnow()))
+        db.add(SpotReport(msgid="<r1@spot>", spot_msgid="<adult@spot>", reporter="r", keyword="spam"))
+        db.commit()
+        assert cleanup.drop_adult(db) == 0  # IMPORT_ADULT=1 (default): kept
+        monkeypatch.setattr(scanner, "IMPORT_ADULT", False)
+        assert cleanup.drop_adult(db) == 3
+        left = {r.guid[0] for r in db.query(Release).filter(Release.group_name == "alt.binaries.c")}
+        assert left == {"d"}
+        assert db.query(SpotComment).filter_by(spot_msgid="<adult@spot>").count() == 0
+        assert db.query(SpotReport).filter_by(spot_msgid="<adult@spot>").count() == 0
         db.query(Release).filter(Release.group_name == "alt.binaries.c").delete()
         db.commit()
 
