@@ -1,4 +1,5 @@
 """Dropped idle connections, timeouts and cross-group pipelining (the 'EOFError: connection closed' runs)."""
+import threading
 import time
 
 from app import scanner
@@ -108,14 +109,26 @@ def test_timed_out_range_is_fetched_in_halves(client, monkeypatch):
 
 
 def test_small_groups_are_pulled_in_parallel(client, monkeypatch):
+    lock, active, peak = threading.Lock(), [0], [0]
+
+    def busy(seconds):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        try:
+            time.sleep(seconds)
+        finally:
+            with lock:
+                active[0] -= 1
+
     class Latent(Fake):
         def group(self, name):
-            time.sleep(0.03)
+            busy(0.03)
             self.group_name = name
             return 1, 10
 
         def xover(self, a, b):
-            time.sleep(0.03)
+            busy(0.03)
             return overview(a, b, self.group_name.replace(".", "_"))
 
     Fake.made = []
@@ -134,9 +147,11 @@ def test_small_groups_are_pulled_in_parallel(client, monkeypatch):
         took = time.monotonic() - t
         assert total == 240 and [d[0] for d in done] == list(range(24)) and all(d[2] is None for d in done)
         assert all(g.last_article == 10 for g in groups)
-        # one group after the other takes >= 1.44 s; in parallel ~0.1 s. Half of serial leaves room for a busy
-        # CI runner (the three Python versions run at once on the same self-hosted machine).
-        assert took < 24 * 0.06 / 2, took
+        # Parallelism is checked by counting overlapping NNTP calls, not by wall time: on a busy CI runner
+        # (three Python versions at once on one self-hosted machine) the timing alone was flaky.
+        assert peak[0] > 1, peak[0]
+        # one group after the other takes >= 1.44 s; stay clearly under that.
+        assert took < 24 * 0.06, took
         for g in groups:
             db.query(Collection).filter_by(group_id=g.id).delete()
         db.commit()
