@@ -36,11 +36,12 @@ jobs:
   version:
     needs: test
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","projects"]') }}
+    timeout-minutes: 120
     outputs:
       tag: ${{ steps.next.outputs.tag }}
       version: ${{ steps.next.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -103,11 +104,12 @@ jobs:
     needs: version
     if: needs.version.outputs.tag != ''
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","projects"]') }}
+    timeout-minutes: 120
     permissions:
       contents: write
     steps:
       - name: Create tag and GitHub release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
