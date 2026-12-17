@@ -75,6 +75,15 @@ def to_int(v, default, lo=0, hi=10**9):
         return default
 
 
+@app.get("/healthz")
+def healthz(db=Depends(get_db)):
+    """Container health: 200 when the database answers and, if the scanner is on, its loop thread is alive."""
+    db.execute(select(1))
+    if scanner.enabled() and not scanner.loop_alive():
+        return Response("scanner thread stopped", status_code=503, media_type="text/plain")
+    return Response("ok", media_type="text/plain")
+
+
 # ---------- Newznab API (what Prowlarr / Sonarr / Radarr talk to) ----------
 @app.get("/api")
 def newznab_api(request: Request, db=Depends(get_db)):

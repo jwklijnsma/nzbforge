@@ -1302,6 +1302,11 @@ def run(stop: threading.Event | None = None):
         _loop_running = False
 
 
+def loop_alive() -> bool:
+    """True while the background scan loop thread is running (False once it has died)."""
+    return _loop_running
+
+
 def request_pull(groups=None):
     """'Pull now' from the UI: wake the loop (or run a one-off pass when the loop is off)."""
     if groups:
