@@ -51,3 +51,14 @@ def test_group_toggle_delete_and_pull(client):
     assert {"scanner", "import"} <= set(jobs)
     assert client.delete("/web/groups/alt.binaries.toggle", headers=h).json() == {"ok": True}
     assert client.delete("/web/groups/alt.binaries.toggle", headers=h).status_code == 404
+
+
+def test_healthz_reports_scanner_thread(client, monkeypatch):
+    from app import scanner
+    monkeypatch.setattr(scanner, "enabled", lambda: False)
+    assert client.get("/healthz").status_code == 200
+    monkeypatch.setattr(scanner, "enabled", lambda: True)
+    monkeypatch.setattr(scanner, "loop_alive", lambda: False)
+    assert client.get("/healthz").status_code == 503
+    monkeypatch.setattr(scanner, "loop_alive", lambda: True)
+    assert client.get("/healthz").status_code == 200

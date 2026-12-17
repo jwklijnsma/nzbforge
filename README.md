@@ -33,7 +33,7 @@ journalctl --user -u nzbforge -f
 The units carry `AutoUpdate=registry`, so `systemctl --user enable --now podman-auto-update.timer` keeps them on the latest release.
 If the GHCR package is private, run `podman login ghcr.io` first.
 
-The unit restarts the container when its health check (`/api?t=caps`) fails 5 times in a row (after a 2-minute start
+The unit restarts the container when its health check (`/healthz`: API, database and scanner thread) fails 5 times in a row (after a 2-minute start
 period). While troubleshooting you can turn that off with `HealthOnFailure=none` in `nzbforge.container`, then
 `systemctl daemon-reload`. If the web server ever stops answering for 30 seconds, nzbforge writes the stack of every
 thread to the log (`podman logs nzbforge`), which shows where it is stuck.
