@@ -701,7 +701,7 @@ function Admin({ api, apiKey, jobs, setJobs }) {
 }
 
 export default function App() {
-  const [key, setKey] = useState(localStorage.getItem("nzbforge-key") || "");
+  const [key, setKey] = useState("");
   const [me, setMe] = useState(null);
   const [tab, setTab] = useState("spots");
   const [input, setInput] = useState("");
@@ -713,23 +713,22 @@ export default function App() {
   useEffect(() => {
     if (key) return;
     fetch("/web/sso-key").then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (d && d.api_key) { localStorage.setItem("nzbforge-key", d.api_key); setKey(d.api_key); } })
+      .then((d) => { if (d && d.api_key) { setKey(d.api_key); } })
       .catch(() => {});
   }, [key]);
 
   useEffect(() => {
     if (!key) return;
-    api("/web/me").then(setMe).catch(() => { localStorage.removeItem("nzbforge-key"); setKey(""); });
+    api("/web/me").then(setMe).catch(() => { setKey(""); });
   }, [api, key]);
 
   // With single sign-on, signing out also ends the session (else the key comes straight back)
   const signOut = () => {
-    localStorage.removeItem("nzbforge-key");
     fetch("/web/sso").then((r) => r.json()).catch(() => ({}))
       .then((d) => { if (d && d.enabled) window.location.href = "/auth/logout"; else { setKey(""); setMe(null); } });
   };
 
-  if (!key) return <SignIn onKey={(k) => { localStorage.setItem("nzbforge-key", k); setKey(k); }} />;
+  if (!key) return <SignIn onKey={(k) => { setKey(k); }} />;
   if (!me) return null;
 
   const search = (e) => { e.preventDefault(); setQ(input.trim()); setTab("spots"); };
