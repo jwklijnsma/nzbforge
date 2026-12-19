@@ -67,7 +67,7 @@ def main():
             for g in db.scalars(select(Group)):
                 print("group", g.name, g.last_article)
             for u in db.scalars(select(User)):
-                print("user", u.username, u.api_key, "(admin)" if u.is_admin else "")
+                print("user", u.username, "***redacted***", "(admin)" if u.is_admin else "")
         else:
             print(__doc__)
 
