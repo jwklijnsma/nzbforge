@@ -76,9 +76,12 @@ def to_int(v, default, lo=0, hi=10**9):
 
 
 @app.get("/healthz")
-def healthz(db=Depends(get_db)):
-    """Container health: 200 when the database answers and, if the scanner is on, its loop thread is alive."""
-    db.execute(select(1))
+async def healthz():
+    """Container health: 200 while the web server answers and, if the scanner is on, its loop thread is alive.
+
+    Deliberately no database query and no worker thread (async): while the scanner writes heavily to SQLite a
+    query here can wait for the lock, and a failing health check makes the unit kill a busy but healthy container.
+    """
     if scanner.enabled() and not scanner.loop_alive():
         return Response("scanner thread stopped", status_code=503, media_type="text/plain")
     return Response("ok", media_type="text/plain")
