@@ -328,7 +328,7 @@ function SpotPanel({ api, apiKey, me, guid, onClose }) {
                 </tbody></table>
               </div>
               <div className="actions">
-                <a className="btn" href={`/api?t=get&id=${r.guid}&apikey=${apiKey}`}>Download NZB</a>
+                <a className="btn" href={`/api?t=get&id=${encodeURIComponent(r.guid)}&apikey=${encodeURIComponent(apiKey)}`}>Download NZB</a>
                 {me.downloader && <SendButton api={api} guid={r.guid} name={me.downloader} />}
               </div>
               <h3>Description</h3>
