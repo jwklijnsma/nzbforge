@@ -224,7 +224,7 @@ function Spots({ api, apiKey, me, q }) {
                   <td className="c-date">{fmtDate(r.posted)}</td>
                   <td className="c-size">{fmtSize(r.size)}</td>
                   <td className="c-act" onClick={(e) => e.stopPropagation()}>
-                    <a className="nzb" href={`/api?t=get&id=${r.guid}&apikey=${apiKey}`} title="Download NZB">NZB</a>
+                    <a className="nzb" href={`/api?t=get&id=${encodeURIComponent(r.guid)}&apikey=${encodeURIComponent(apiKey)}`} title="Download NZB">NZB</a>
                     {me.downloader && <SendButton api={api} guid={r.guid} name={me.downloader} small />}
                   </td>
                 </tr>
