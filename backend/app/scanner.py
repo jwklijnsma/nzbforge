@@ -208,7 +208,12 @@ class NNTP:
 
     def __init__(self, host, port, user, password, use_ssl=True, compress=None):
         raw = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
-        self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if use_ssl else raw
+        if use_ssl:
+            ctx = ssl.create_default_context()
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            self.sock = ctx.wrap_socket(raw, server_hostname=host)
+        else:
+            self.sock = raw
         self.r = Reader(self.sock)
         code, msg = self._status()  # greeting
         if code not in (200, 201):
