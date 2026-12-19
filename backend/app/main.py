@@ -434,8 +434,8 @@ def sso_callback(request: Request):
         return _sso_off()
     try:
         sid, nxt = OIDC_CLIENT.callback(dict(request.query_params))
-    except OIDCError as e:
-        return Response(f"login failed: {e}", status_code=403, media_type="text/plain")
+    except OIDCError:
+        return Response("login failed", status_code=403, media_type="text/plain")
     except (OSError, ValueError, KeyError):
         return Response("login failed: the identity provider did not answer", status_code=502,
                         media_type="text/plain")
