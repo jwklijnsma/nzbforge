@@ -18,14 +18,14 @@ MAX_SEGMENTS = int(os.getenv("NZB_MAX_SEGMENTS", "1000000"))
 # Characters XML 1.0 can't carry at all (control characters, lone surrogates, U+FFFE/U+FFFF). Usenet
 # subjects and names are chosen by whoever posts them, so they have to be removed before they reach a
 # document: one such character makes the whole feed or NZB unparseable for Sonarr, Radarr and Prowlarr.
-_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_XML_BAD = dict.fromkeys([*range(0x00, 0x09), 0x0B, 0x0C, *range(0x0E, 0x20), *range(0xD800, 0xE000), 0xFFFE, 0xFFFF])
 # A Usenet message id as it is used in an NZB: no whitespace, angle brackets or control characters.
 _MSGID_OK = re.compile(r"^[^\s<>\x00-\x1f\x7f]{1,512}$")
 
 
 def xml_text(value) -> str:
     """Text made safe for an XML 1.0 document (the serializer does the escaping)."""
-    return _XML_BAD.sub("", str(value if value is not None else ""))
+    return str(value if value is not None else "").translate(_XML_BAD)
 
 
 def msgid_ok(msgid: str) -> bool:
@@ -80,5 +80,5 @@ def content_disposition(name: str, ext: str = ".nzb") -> str:
 
     A release name comes from Usenet; putting it in the header as it is would let a quote add a second
     filename, and any character outside Latin-1 made the response fail with a 500."""
-    real = _XML_BAD.sub("", str(name or "release")).replace("\r", "").replace("\n", "")[:150] + ext
+    real = str(name or "release").translate(_XML_BAD).replace("\r", "").replace("\n", "")[:150] + ext
     return f"attachment; filename=\"{safe_filename(name, ext)}\"; filename*=UTF-8''{urllib.parse.quote(real, safe='')}"

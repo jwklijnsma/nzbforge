@@ -55,9 +55,10 @@ def main():
             user = db.scalar(select(User).where(User.username == rest[0]))
             if user is None:
                 sys.exit(f"no such user: {rest[0]}")
-            user.api_key = secrets.token_hex(16)
+            key = secrets.token_hex(16)
+            user.api_key = key
             db.commit()
-            print(f"{rest[0]} new API key: {user.api_key}")
+            print(f"{rest[0]} new API key: {key}")  # shown once, like create-user
         elif cmd == "reindex":
             import logging
             from datetime import datetime
