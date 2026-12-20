@@ -118,7 +118,7 @@ code showed the behaviour before it was fixed.
 | O-03 | P2 | API keys are stored in clear text, compared through a database lookup, and sit in URLs (`?apikey=`) because Newznab clients require it. | The UI and `/web/sso-key` return the key, so hashing needs a redesign. | Document; keep `Referrer-Policy: no-referrer` (done) and strip `apikey` from reverse-proxy access logs. |
 | O-04 | P2 | No rate limit on failed authentication. 128-bit keys make guessing impractical, but nothing slows a flood. | Behind a proxy all clients share one address, so a per-IP limit in the app would lock everyone out. | Limit at the reverse proxy. |
 | O-05 | P2 | Any valid key (not only admin) can send releases to the downloader and, for a Spot's first grab, makes the server fetch its NZB over NNTP. | Design: the UI button is for every user. | Per-user quota, or admin-only `send`, if users are not trusted. |
-| O-06 | P2 | Supply chain: Python dependencies are `>=` ranges without a lock file; base images are tags (Renovate is now told to pin digests); the Quadlet uses `:latest` with `AutoUpdate=registry`; no image signing, SBOM or provenance; no secret scanning in CI. | Needs tools whose action versions could not be looked up in this review (see section 8). | Section 8. |
+| O-06 | P2 | Supply chain: Python dependencies are `>=` ranges without a lock file; base images are tags (Renovate is now told to pin digests); the Quadlet uses `:latest` with `AutoUpdate=registry`; Image scan, SBOM, signing, provenance and secret scanning were added afterwards (section 8); the Python lock file and the digest pins are still open. | Image scan runs in report-only mode (`exit-code: "0"`) until its noise is known. | Lock file with hashes; switch the scan to `exit-code: "1"`; use a version tag instead of `latest` in the Quadlet. |
 | O-07 | P2 | Container runtime: port 8000 is published on all interfaces, no CPU/memory/PID limits, read-only root file system not enabled. | Changing the bind address breaks LAN users; read-only root needs a test under Podman. | Bind to `127.0.0.1` behind a reverse proxy; try `ReadOnly=true` with `Tmpfs=/tmp`. |
 | O-08 | P3 | Spot XML is parsed with `xml.etree`. Current Python and expat limit entity expansion and ElementTree does not fetch external entities, and input is capped (50 KB spot XML, 32 MB NZB), so no issue was reproduced. | Defence in depth only. | `defusedxml`. |
 | O-09 | P3 | NNTP timeouts are per read, not per operation: a server that sends one byte just before each timeout can hold a connection. | Needs a deadline in the reader. | Total-operation deadline in `Reader`. |
@@ -166,9 +166,22 @@ Configuration changes:
 Actions for the maintainer (nothing here was done automatically):
 
 1. Decide on O-01 and O-02. Until O-01 is fixed, consider `SPOTNET_REPORT_LIMIT=0`.
-2. In GitHub: turn on secret scanning with push protection, check that code scanning (CodeQL) is enabled (the history shows code-scanning autofix merges), and make the new `Security checks` jobs required once they have run green.
+2. In GitHub: turn on secret scanning with push protection, check that code scanning (CodeQL) is enabled (it ran on the pull request), and make the new `Security checks` jobs required once they have run green.
 3. Merge the Renovate PRs that pin base image digests; consider pinning the Quadlet image to a version tag instead of `latest`.
-4. Add, with commit-SHA-pinned actions (they could not be looked up in this review): an image scan (Trivy), an SBOM (Syft) and image signing/provenance (Cosign or GitHub attestations) to the release workflow.
+4. Review the new supply-chain steps, which were added in a second commit with actions pinned to commit SHAs
+   taken from the upstream tags on 2026-12-20 (annotated tags resolved to the commit): Trivy `v0.36.0`
+   (image scan, report only), Anchore sbom-action `v0.24.4` (SPDX SBOM, kept as a workflow artifact), Cosign
+   installer `v4.1.4` (keyless signature), `attest-build-provenance` `v4.2.2` (provenance, pushed to the
+   registry) and gitleaks-action `v3.0.0` (whole history, in `security.yml`). They run only on pushes to `main`
+   and tags, never for pull requests, and have not run yet: check the first run after merging. Renovate keeps
+   the pins current. Verify an image before deploying it:
+
+   ```
+   cosign verify ghcr.io/jwklijnsma/nzbforge@sha256:<digest> \
+     --certificate-identity-regexp 'https://github.com/jwklijnsma/nzbforge/' \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+   gh attestation verify oci://ghcr.io/jwklijnsma/nzbforge@sha256:<digest> --repo jwklijnsma/nzbforge
+   ```
 5. Add a lock file with hashes for the Python dependencies.
 6. Try `ReadOnly=true` and `Tmpfs=/tmp` in the Quadlet, and set `PublishPort=127.0.0.1:8000:8000` if a reverse proxy is in front. After upgrading, check `podman exec nzbforge id` and that the container still starts with `DropCapability=ALL`.
 7. Strip the `apikey` query parameter from reverse-proxy access logs and rate-limit authentication failures there.
