@@ -2,7 +2,7 @@
                   | import-groups [PATTERN|popular] [--min-articles N] [--only]
                                        (default: alt.binaries.* with >= 1 article; popular: the busy groups;
                                         --only: switch off every other group)
-                  | create-user NAME [--admin] | list
+                  | create-user NAME [--admin] | rotate-key NAME | list
                   | reindex [--since YYYY-MM-DD] [--category N]   (current parser over existing releases)
                   | cleanup                                      (retention, junk, database tidying now)"""
 import secrets
@@ -20,6 +20,9 @@ def main():
     cmd, rest = args[0], args[1:]
     with SessionLocal() as db:
         if cmd == "add-group" and rest:
+            from .scanner import GROUP_NAME
+            if not GROUP_NAME.match(rest[0].lower()):
+                sys.exit("not a valid group name (letters, digits and . + _ - only)")
             db.add(Group(name=rest[0].lower()))
             db.commit()
             print("added", rest[0])
@@ -47,6 +50,14 @@ def main():
             db.add(User(username=rest[0], api_key=key, is_admin="--admin" in rest))
             db.commit()
             print(f"{rest[0]} API key: {key}")
+        elif cmd == "rotate-key" and rest:
+            # a new API key for a user whose key leaked; the old one stops working at once
+            user = db.scalar(select(User).where(User.username == rest[0]))
+            if user is None:
+                sys.exit(f"no such user: {rest[0]}")
+            user.api_key = secrets.token_hex(16)
+            db.commit()
+            print(f"{rest[0]} new API key: {user.api_key}")
         elif cmd == "reindex":
             import logging
             from datetime import datetime

@@ -28,6 +28,8 @@ const fmtDate = (iso) => {
 };
 const epTag = (r) => r.season != null ? ` S${String(r.season).padStart(2, "0")}${r.episode != null ? `E${String(r.episode).padStart(2, "0")}` : ""}` : "";
 const parent = (c) => c - (c % 1000);
+// Links and images come from Usenet posters and metadata sites: only plain http(s) ever becomes a href or src.
+const safeUrl = (u) => (typeof u === "string" && /^https?:\/\//i.test(u.trim()) ? u.trim() : null);
 
 function makeApi(key) {
   return async (path, opts = {}) => {
@@ -298,7 +300,7 @@ function SpotPanel({ api, apiKey, me, guid, onClose }) {
     ["Grabs", r.grabs],
   ].filter(([, v]) => v !== null && v !== undefined && v !== "") : [];
   const links = r ? [
-    r.website && ["Website", r.website],
+    safeUrl(r.website) && ["Website", safeUrl(r.website)],
     r.imdbid && ["IMDb", `https://www.imdb.com/title/${r.imdbid}/`],
     r.tmdbid && !r.website?.includes("themoviedb") && ["TMDB", `https://www.themoviedb.org/movie/${r.tmdbid}`],
     r.tvdbid && ["TheTVDB", `https://thetvdb.com/dereferrer/series/${r.tvdbid}`],
@@ -319,11 +321,11 @@ function SpotPanel({ api, apiKey, me, guid, onClose }) {
               <h2>{r.title}{epTag(r)}{r.year && parent(r.category) === 2000 ? ` (${r.year})` : ""}</h2>
               <p className="rel">{r.name}</p>
               <div className="spot">
-                {r.poster_url ? <img src={r.poster_url} alt={`Poster for ${r.title}`} /> : <div className="noposter"><CatBadge cat={r.category} /></div>}
+                {safeUrl(r.poster_url) ? <img src={safeUrl(r.poster_url)} alt={`Poster for ${r.title}`} referrerPolicy="no-referrer" /> : <div className="noposter"><CatBadge cat={r.category} /></div>}
                 <table className="info"><tbody>
                   {rows.map(([k, v]) => <tr key={k}><th>{k}</th><td>{v}</td></tr>)}
                   {links.length > 0 && (
-                    <tr><th>Links</th><td className="links">{links.map(([l, u]) => <a key={l} href={u} target="_blank" rel="noreferrer">{l}</a>)}</td></tr>
+                    <tr><th>Links</th><td className="links">{links.map(([l, u]) => <a key={l} href={u} target="_blank" rel="noopener noreferrer">{l}</a>)}</td></tr>
                   )}
                 </tbody></table>
               </div>

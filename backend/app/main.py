@@ -1,6 +1,8 @@
 import asyncio
 import faulthandler
+import logging
 import os
+import re
 import secrets
 import threading
 from datetime import datetime
@@ -10,15 +12,81 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
 from . import fts, newznab as nz
 from . import cleanup, downloader, scanner, spotnet
 from .db import SessionLocal, init_db
 from .models import Collection, CollectionChunk, Group, Release, SpotComment, User
-from .nzb import build_nzb
+from .nzb import build_nzb, content_disposition
 from .oidc import OIDC, OIDCError
+
+log = logging.getLogger("nzbforge")
+
+# Errors the app raises itself, with text meant for the user. Anything else (socket, TLS, parser errors) can
+# carry provider host names or internals, so it is logged and the client gets a generic message.
+EXPECTED_ERRORS = (LookupError, ValueError, RuntimeError)
+
+
+def public_error(e: Exception, fallback: str) -> str:
+    if isinstance(e, EXPECTED_ERRORS):
+        return str(e)[:200]
+    log.warning("%s: %s: %s", fallback, type(e).__name__, e)
+    return fallback
+
+
+PLACEHOLDER_KEYS = ("change-me", "changeme", "replace-me", "your-key", "example")
+MIN_ADMIN_KEY = 12
+
+
+def admin_key_problem(key: str) -> str | None:
+    """Why ADMIN_KEY can't be used as the first admin's API key (None when it is fine)."""
+    if len(key) < MIN_ADMIN_KEY:
+        return f"is shorter than {MIN_ADMIN_KEY} characters"
+    if key.lower().startswith(PLACEHOLDER_KEYS):
+        return "is still the placeholder from the example file"
+    return None
+
+
+SECURITY_HEADERS = [
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"x-frame-options", b"DENY"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+]
+# The built UI loads one script and one style sheet from its own origin and talks to its own origin. Posters
+# are images from any site a spotter names; the React inline styles need 'unsafe-inline' for style attributes.
+UI_CSP = (b"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+          b"img-src 'self' https: http: data:; connect-src 'self'; object-src 'none'; base-uri 'self'; "
+          b"form-action 'self'; frame-ancestors 'none'")
+
+
+class SecurityHeaders:
+    """ASGI middleware: browser hardening headers on every response; no caching of API answers (they hold
+    API keys: /web/sso-key, and the NZB links)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope.get("path", "")
+        api = path in ("/api", "/docs", "/redoc", "/openapi.json") or path.startswith(("/web", "/auth"))
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                have = {k.lower() for k, _ in message["headers"]}
+                extra = [h for h in SECURITY_HEADERS if h[0] not in have]
+                if not api and b"content-security-policy" not in have:
+                    extra.append((b"content-security-policy", UI_CSP))
+                if api and b"cache-control" not in have:
+                    extra.append((b"cache-control", b"no-store"))
+                message = {**message, "headers": [*message["headers"], *extra]}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 async def _watchdog(stall=30):
@@ -39,10 +107,18 @@ async def lifespan(app: FastAPI):
     maint_stop = cleanup.start_background()  # daily retention/junk cleanup and database tidying
     with SessionLocal() as db:
         if not db.scalar(select(func.count()).select_from(User)):
-            key = os.getenv("ADMIN_KEY") or secrets.token_hex(16)
+            key = os.getenv("ADMIN_KEY", "").strip()
+            if key and (problem := admin_key_problem(key)):
+                # A key from the example file is public knowledge: refuse it instead of creating an admin with it
+                raise RuntimeError(f"ADMIN_KEY {problem}. Set a long random value (for example: openssl rand -hex 16) "
+                                   "or remove ADMIN_KEY to have one generated.")
+            generated = not key
+            key = key or secrets.token_hex(16)
             db.add(User(username="admin", api_key=key, is_admin=True))
             db.commit()
-            print(f"[nzbforge] created admin user, API key: {key}")
+            # A generated key is shown once, here; a key you set yourself is never written to the log
+            print(f"[nzbforge] created admin user, API key: {key}" if generated
+                  else "[nzbforge] created admin user with the API key from ADMIN_KEY")
         scanner.tag_pending(db)  # Spotweb-style details for releases indexed before they existed
     stop = scanner.start_background() if scanner.enabled() else None
     watchdog = asyncio.create_task(_watchdog())
@@ -56,7 +132,11 @@ async def lifespan(app: FastAPI):
         scanner.wake()
 
 
-app = FastAPI(title="nzbforge", lifespan=lifespan)
+# The interactive API docs (/docs, /redoc, /openapi.json) list every route without a key: off unless asked for.
+_DOCS = os.getenv("API_DOCS", "0").strip().lower() in ("1", "true", "yes", "on")
+app = FastAPI(title="nzbforge", lifespan=lifespan, docs_url="/docs" if _DOCS else None,
+              redoc_url="/redoc" if _DOCS else None, openapi_url="/openapi.json" if _DOCS else None)
+app.add_middleware(SecurityHeaders)
 
 
 def get_db():
@@ -120,13 +200,17 @@ def newznab_api(request: Request, db=Depends(get_db)):
             spotnet.ensure_nzb(db, rel)  # a spot's NZB is downloaded on its first grab
         except Exception as e:
             db.rollback()
+            return xml(nz.error_xml(300, f"NZB not available: {public_error(e, 'the NZB could not be fetched')}"))
+        try:
+            body = build_nzb(rel)
+        except ValueError as e:
             return xml(nz.error_xml(300, f"NZB not available: {e}"))
         rel.grabs += 1
         db.commit()
         return Response(
-            build_nzb(rel),
+            body,
             media_type="application/x-nzb",
-            headers={"Content-Disposition": f'attachment; filename="{rel.name}.nzb"'},
+            headers={"Content-Disposition": content_disposition(rel.name)},
         )
 
     return xml(nz.error_xml(202, "No such function"))
@@ -169,7 +253,10 @@ def _maint_run(name, fn):
 @app.post("/web/maintenance/reindex")
 def web_reindex(since: str | None = None, category: int | None = None, admin: User = Depends(admin_user)):
     """Run the current parser over existing releases (after a parser improvement)."""
-    when = datetime.fromisoformat(since) if since else None
+    try:
+        when = datetime.fromisoformat(since) if since else None
+    except ValueError:
+        raise HTTPException(400, "since must be a date like 2026-01-31")
     return _maint_run("reindex", lambda db: dict(zip(("seen", "changed"), scanner.reindex(db, when, category))))
 
 
@@ -280,7 +367,7 @@ def send_to_downloader(guid: str, user: User = Depends(current_user), db=Depends
         downloader.send(build_nzb(r), r.name, r.category)
     except Exception as e:
         db.rollback()
-        raise HTTPException(502, str(e))
+        raise HTTPException(502, public_error(e, "the downloader request failed"))
     r.grabs += 1
     db.commit()
     return {"ok": True, "downloader": downloader.name()}
@@ -296,7 +383,7 @@ def stats(user: User = Depends(current_user), db=Depends(get_db)):
 
 
 class GroupIn(BaseModel):
-    name: str
+    name: str = Field(max_length=255)
 
 
 def _group(g: Group) -> dict:
@@ -317,7 +404,9 @@ def list_groups(admin: User = Depends(admin_user), db=Depends(get_db)):
 @app.post("/web/groups")
 def add_group(body: GroupIn, admin: User = Depends(admin_user), db=Depends(get_db)):
     name = body.name.strip().lower()
-    if not name or db.scalar(select(Group).where(Group.name == name)):
+    if not scanner.GROUP_NAME.match(name):
+        raise HTTPException(400, "Not a valid group name (letters, digits and . + _ - only)")
+    if db.scalar(select(Group).where(Group.name == name)):
         raise HTTPException(400, "Group is empty or already added")
     db.add(Group(name=name))
     db.commit()
@@ -356,7 +445,7 @@ def delete_group(name: str, admin: User = Depends(admin_user), db=Depends(get_db
 
 
 class GroupImport(BaseModel):
-    pattern: str = "alt.binaries.*"   # or "popular": the busy groups most indexers start with
+    pattern: str = Field("alt.binaries.*", max_length=255)   # or "popular": the busy groups most indexers start with
     min_articles: int = 1
     only: bool = False                # switch off every group not matched (nothing is deleted)
 
@@ -366,13 +455,16 @@ def import_groups(body: GroupImport, admin: User = Depends(admin_user)):
     """Starts the import in the background; follow it with GET /web/jobs."""
     if not scanner.HOST:
         raise HTTPException(400, "NNTP_HOST is not set")
-    if not scanner.start_import(body.pattern.strip() or "*", max(0, body.min_articles), body.only):
+    pattern = body.pattern.strip() or "*"
+    if not scanner.GROUP_PATTERN.match(pattern):
+        raise HTTPException(400, "Not a valid group pattern")
+    if not scanner.start_import(pattern, max(0, body.min_articles), body.only):
         raise HTTPException(409, "An import is already running")
     return scanner.status()["import"]
 
 
 class PullIn(BaseModel):
-    groups: list[str] = []
+    groups: list[str] = Field([], max_length=5000)
 
 
 @app.post("/web/pull", status_code=202)

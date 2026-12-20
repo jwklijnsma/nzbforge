@@ -84,12 +84,22 @@ def _b64(s: str) -> bytes:
 
 
 _SHA1_INFO = bytes.fromhex("3021300906052b0e03021a05000414")
+# Keys and signatures come from anyone who posts to the Spotnet groups, and pow() on them costs time in
+# proportion to their size (2 KB inputs took 8 s, 60 KB minutes). Spotnet's own keys are 384 bits with the
+# exponent 65537; this leaves room for much larger user keys but nothing that can tie up a worker.
+MAX_MODULUS_BYTES = 512   # 4096 bits
+MAX_EXPONENT_BYTES = 8
 
 
 def rsa_verify(message: bytes, signature_b64: str, modulus_b64: str, exponent_b64: str = EXPONENT) -> bool:
     """RSA PKCS#1 v1.5 with SHA-1, as PHP's openssl_verify / phpseclib do for Spotnet."""
+    if len(modulus_b64 or "") > 2 * MAX_MODULUS_BYTES or len(exponent_b64 or "") > 2 * MAX_EXPONENT_BYTES \
+            or len(signature_b64 or "") > 2 * MAX_MODULUS_BYTES:
+        return False  # too big to be a real key: not even decoded
     sig, n, e = _b64(signature_b64), _b64(modulus_b64), _b64(exponent_b64)
     if not sig or not n or not e:
+        return False
+    if len(n.lstrip(b"\0")) > MAX_MODULUS_BYTES or len(e.lstrip(b"\0")) > MAX_EXPONENT_BYTES:
         return False
     n_int, e_int, k = int.from_bytes(n, "big"), int.from_bytes(e, "big"), len(n.lstrip(b"\0"))
     s = int.from_bytes(sig, "big")

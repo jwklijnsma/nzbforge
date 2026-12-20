@@ -1,12 +1,13 @@
 """Newznab API: caps, RSS search results, query filtering."""
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
-from xml.sax.saxutils import escape, quoteattr
+from xml.sax.saxutils import escape as _escape, quoteattr as _quoteattr
 import re
 import time
 from sqlalchemy import select, func, or_, and_
 from . import fts
 from .models import Release
+from .nzb import xml_text
 from .parse import searchname
 
 CATS = {
@@ -19,6 +20,17 @@ CATS = {
     7000: ("Other", {7020: "Ebook"}),
 }
 TITLE = "nzbforge"
+MAX_QUERY = 200  # characters of a search text that are used
+MAX_TERMS = 12   # words of it (each one is a LIKE condition when the word index isn't there)
+
+
+def escape(s):
+    """XML text: characters XML 1.0 can't carry removed (a poster picks release names), the rest escaped."""
+    return _escape(xml_text(s))
+
+
+def quoteattr(s):
+    return _quoteattr(xml_text(s))
 
 
 def cat_name(cid: int) -> str:
@@ -70,11 +82,12 @@ def _conditions(db, q, cat, season, ep, maxage, tvdbid=None, imdbid=None, tmdbid
     digits = re.sub(r"\D", "", str(imdbid or ""))
     if digits:
         conds.append(_id_cond(db, Release.imdbid, f"tt{digits.zfill(7)}"))
-    if (q or "").strip():
+    q = (q or "")[:MAX_QUERY]
+    if q.strip():
         if fts.usable(db) and fts.match_query(q):
             conds.append(Release.id.in_(fts.ids_matching(q)))  # word index: milliseconds, not a full scan
         else:
-            for term in (q or "").lower().replace("%", " ").replace("_", " ").split():
+            for term in q.lower().replace("%", " ").replace("_", " ").split()[:MAX_TERMS]:
                 conds.append(Release.searchname.like(f"%{term}%"))
     ids = [int(c) for c in (cat or "").split(",") if c.strip().isdigit()]
     if ids:
@@ -160,7 +173,7 @@ def _item(r, base, apikey) -> str:
     attr_xml = "".join(f'<newznab:attr name="{k}" value={quoteattr(str(v))}/>' for k, v in attrs)
     return (
         f"<item><title>{escape(r.name)}</title>"
-        f'<guid isPermaLink="false">{r.guid}</guid>'
+        f'<guid isPermaLink="false">{escape(r.guid)}</guid>'
         f"<link>{escape(link)}</link><pubDate>{pub}</pubDate>"
         f"<category>{escape(cat_name(r.category))}</category>"
         f"<description>{escape(r.overview or r.name)}</description>"
