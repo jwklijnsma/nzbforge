@@ -14,3 +14,9 @@ and you are credited in the release notes unless you prefer otherwise.
 ## Supported versions
 
 Only the latest release (and the `main` branch) receives security fixes.
+
+## What is covered
+
+See [docs/security-review.md](docs/security-review.md) for the threat model, the limits nzbforge enforces, the
+findings of the last review and what is still open. nzbforge is meant to run on a trusted network or behind a
+reverse proxy that does TLS and rate limiting; do not expose port 8000 to the internet directly.
