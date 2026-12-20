@@ -27,6 +27,7 @@ WORKERS = int(os.getenv("ENRICH_WORKERS", "8"))
 CINEMETA = os.getenv("CINEMETA", "1") == "1"
 CINEMETA_URL = os.getenv("CINEMETA_URL", "https://v3-cinemeta.strem.io").rstrip("/")
 CACHE_HOURS = 12
+MAX_REPLY = 4 << 20  # bytes of one metadata answer that are read; they are a few KB
 FIELDS = ("meta_title", "year", "overview", "poster_url", "rating", "imdbid", "tvdbid", "tmdbid", "genres", "website")
 
 
@@ -58,12 +59,18 @@ def _get(url):
             rate.wait()
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
-                return json.load(r)
+                return json.loads(r.read(MAX_REPLY))
         except urllib.error.HTTPError as e:
             if e.code == 429 and attempt == 1:  # rate limited: wait as asked, then retry once
                 time.sleep(min(10.0, float(e.headers.get("Retry-After") or 2)))
                 continue
             raise
+
+
+def _http_url(u):
+    """The URL if it is plain http(s): it ends up as a link or an image in the browser (never javascript: or data:)."""
+    u = (u or "").strip() if isinstance(u, str) else ""
+    return u if u[:8].lower() == "https://" or u[:7].lower() == "http://" else None
 
 
 def _clean(s):
@@ -261,6 +268,8 @@ def enrich_pending(db, limit=PER_PASS):
         if info:
             found += 1
             for f, v in info.items():
+                if f in ("poster_url", "website"):
+                    v = _http_url(v)
                 if v not in (None, ""):
                     setattr(r, f, v)
             r.genres = info.get("genres") or ""

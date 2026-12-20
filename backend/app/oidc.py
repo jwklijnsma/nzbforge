@@ -37,6 +37,17 @@ class OIDCError(Exception):
     pass
 
 
+def safe_next(path: str) -> str:
+    """Where to send the browser after login: a path on this site, or "/".
+
+    "//host" and "/\\host" are both read by browsers as another site, so neither may pass; nor may
+    control characters (header injection) or anything with a scheme."""
+    if (not isinstance(path, str) or not path.startswith("/") or path.startswith(("//", "/\\")) or "\\" in path
+            or len(path) > 1024 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)):
+        return "/"
+    return path
+
+
 def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
@@ -112,8 +123,7 @@ class OIDC:
             if len(self._pending) >= MAX_PENDING:
                 raise OIDCError("too many logins in progress")
             self._pending[state] = {"nonce": nonce, "verifier": verifier, "t": now,
-                                    "next": next_path if next_path.startswith("/") and
-                                    not next_path.startswith("//") else "/"}
+                                    "next": safe_next(next_path)}
         challenge = _b64url(hashlib.sha256(verifier.encode()).digest())
         query = urlencode({"response_type": "code", "client_id": self.client_id,
                            "redirect_uri": self.redirect_uri, "scope": "openid profile email",

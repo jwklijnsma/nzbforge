@@ -115,6 +115,21 @@ def status() -> dict:
     return snap
 
 
+# Group names and LIST patterns go into NNTP commands: letters, digits and the few punctuation marks real
+# group names use. (Patterns may also have the wildcards * and ?.)
+GROUP_NAME = re.compile(r"^[a-z0-9][a-z0-9.+_-]{0,254}$")
+GROUP_PATTERN = re.compile(r"^[A-Za-z0-9.+_*?,!-]{1,255}$")
+
+# What one NNTP reply may cost in memory. The provider is a third party: a compromised or hostile server must
+# not be able to make nzbforge buffer, or inflate, without limit.
+MAX_RESPONSE = int(float(os.getenv("NNTP_MAX_RESPONSE_MB", "512")) * (1 << 20))  # a whole multi-line reply, unpacked
+MAX_LINE = 1 << 16                                                              # a status line
+
+
+class ResponseTooLarge(ValueError):
+    """A reply went over MAX_RESPONSE (ValueError: the pool treats it like any other undecodable reply)."""
+
+
 class Reader:
     """Buffered socket reader that never blocks unless asked to (a stuck read can't freeze a pass)."""
 
@@ -141,6 +156,8 @@ class Reader:
                 line = bytes(self.buf[self.pos:i + 1])
                 self.pos = i + 1
                 return line
+            if self.buffered() > MAX_LINE:
+                raise EOFError("unexpected reply: line too long")
             if not self._fill():
                 raise EOFError("connection closed")
 
@@ -170,6 +187,8 @@ class Reader:
                 self.pos = i + len(marker)
                 return out
             search = max(self.pos, len(self.buf) - len(marker))
+            if self.buffered() > MAX_RESPONSE:
+                raise ResponseTooLarge(f"reply is larger than {MAX_RESPONSE >> 20} MB")
             if not self._fill():
                 raise EOFError("connection closed inside a multi-line reply")
 
@@ -250,6 +269,9 @@ class NNTP:
         return int(line[:3]), line[4:]
 
     def cmd(self, c):
+        # One command per line: a CR, LF or NUL in a group name, pattern or message id would start a second command
+        if "\r" in c or "\n" in c or "\0" in c:
+            raise RuntimeError("control character in NNTP command")  # nothing was sent: the connection is fine
         self.sock.sendall((c + "\r\n").encode())
         return self._status()
 
@@ -291,7 +313,10 @@ class NNTP:
             chunk = self.r.read1(262144)
             if not chunk:
                 raise EOFError("connection closed inside compressed XOVER")
-            out += d.decompress(chunk)
+            # bounded inflate: a few KB of compressed zeros can be gigabytes
+            out += d.decompress(chunk, MAX_RESPONSE - len(out) + 1)
+            if len(out) > MAX_RESPONSE:
+                raise ResponseTooLarge(f"compressed reply unpacks to more than {MAX_RESPONSE >> 20} MB")
         if d.eof and d.unused_data:  # bytes read past the end of the stream: put them back
             self.r.buf[self.r.pos:self.r.pos] = d.unused_data
         # The usual '.\\r\\n' after the stream: take it if it is there or arrives within 0.3 s, never block.
@@ -453,6 +478,9 @@ class Pool:
                     c.group(group)
                     c.current_group = group
                 out = fn(c)
+            except ResponseTooLarge:
+                self._discard(c)  # the connection is in the middle of a reply: no reuse, and no retry of a hostile reply
+                raise
             except RuntimeError:
                 self._release(c)  # NNTP error reply (e.g. 411 no such group): connection is fine
                 raise

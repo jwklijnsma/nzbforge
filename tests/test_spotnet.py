@@ -246,7 +246,9 @@ def test_full_spot_nzb_and_comments(client, monkeypatch):
     r = client.get("/api", params={"t": "get", "id": guid, "apikey": ADMIN_KEY})
     assert r.headers["content-type"].startswith("application/x-nzb")
     assert "<group>alt.binaries.hdtv</group>" in r.text and "p1@up" in r.text and 'poster="up@loader"' in r.text
-    assert """subject='Dune [1/2] - "dune.mkv" yEnc (1/2)'""" in r.text
+    import xml.etree.ElementTree as ET  # compare the parsed subject: the serializer may quote it either way
+    subjects = [f.get("subject") for f in ET.fromstring(r.text.split("\n", 2)[2]) if f.tag.endswith("file")]
+    assert 'Dune [1/2] - "dune.mkv" yEnc (1/2)' in subjects
     asked = len(conn.asked)
     client.get("/api", params={"t": "get", "id": guid, "apikey": ADMIN_KEY})
     assert len(conn.asked) == asked  # not downloaded twice

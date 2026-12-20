@@ -20,6 +20,8 @@ HealthRetries=10
 HealthStartPeriod=120s
 HealthOnFailure=kill
 NoNewPrivileges=true
+# Nothing here needs a Linux capability: a non-root process on port 8000, files only under /data
+DropCapability=ALL
 
 [Service]
 Restart=always

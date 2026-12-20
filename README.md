@@ -48,7 +48,7 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | Option | Default | What it does |
 |---|---|---|
 | `DATABASE_URL` | `sqlite:///./nzbforge.db` (container: `sqlite:////data/nzbforge.db`) | Database. SQLite, Postgres or MariaDB, see [Database](#database). |
-| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet; the key is also printed in the log. Changing it later has no effect: use `python -m app.cli list`. |
+| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `python -m app.cli rotate-key NAME`. |
 | `SCANNER` | `auto` | Header scanner inside the web process. `auto`: on when `NNTP_HOST` is set. `1`: always on. `0`: off (pulling by hand from the Admin tab still works). |
 
 ### Usenet server
@@ -61,6 +61,7 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `NNTP_CONNECTIONS` | `8` | Parallel connections for headers and NFOs. Keep the total of nzbforge **plus your downloader** under your provider's connection limit. |
 | `NNTP_TIMEOUT` | `60` | Seconds a connection may stay silent before the request is retried on a fresh connection. A header range that times out twice is fetched again in smaller pieces. |
 | `NNTP_RETRIES` | `4` | Tries per request before a group is skipped for this pull. From the third try on, a brand-new connection is used. |
+| `NNTP_MAX_RESPONSE_MB` | `512` | Most one NNTP reply may take in memory, after decompression. A larger reply (a hostile or broken server) is dropped and not retried. Raise it only if you set `SCAN_BATCH` far above the default. |
 | `NNTP_IDLE_CHECK` | `20` | A connection that sat idle this many seconds is checked (`DATE`) before reuse; providers close idle connections, and reusing a dead one gave `EOFError: connection closed`. |
 | `NNTP_CONNECT_TIMEOUT` | `30` | Seconds to connect and get the server's greeting. A refused connection (e.g. *502 too many connections*) makes nzbforge continue with the connections it already has. |
 | `NNTP_COMPRESS` | `1` | Ask for compressed headers (`XFEATURE COMPRESS GZIP`). Providers without it are detected automatically, and if compressed replies can't be decoded it is switched off for the rest of the pull (a dropped connection or timeout doesn't count). Set `0` to switch it off. |
@@ -90,6 +91,14 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `CINEMETA_URL` | `https://v3-cinemeta.strem.io` | Cinemeta address, e.g. for a self-hosted copy. |
 | `ENRICH_PER_PASS` | `1000` | Releases looked up per processing round. |
 | `ENRICH_WORKERS` | `8` | Parallel lookups. Each site's rate limit is respected anyway (TVmaze 2/s, TMDB 20/s, Cinemeta 5/s). |
+
+### Security
+| Option | Default | What it does |
+|---|---|---|
+| `API_DOCS` | `0` | `1` serves the interactive API docs (`/docs`, `/redoc`, `/openapi.json`); off by default because they list every route without a key. |
+| `NZB_MAX_SEGMENTS` | `1000000` | Most segments one generated NZB may hold; a bigger release is refused. |
+
+See [docs/security-review.md](docs/security-review.md) for the threat model and limits.
 
 ### Retention and cleanup
 | Option | Default | What it does |
@@ -149,7 +158,8 @@ Run inside the container with `podman exec nzbforge python -m app.cli ...`, or f
 | `add-group alt.binaries.example` | Add one group. |
 | `import-groups [PATTERN] [--min-articles N] [--only]` | Add every group on your provider matching the pattern (default `alt.binaries.*`, at least 1 article). Pattern `popular`: the busy binary groups most indexers start with. `--only`: switch off every other group (nothing is deleted). |
 | `create-user NAME [--admin]` | Create a user with its own API key (e.g. one per Sonarr/Radarr). |
-| `list` | Show groups and users with their API keys. |
+| `rotate-key NAME` | Give a user a new API key (printed once); the old key stops working at once. Use it when a key leaked, or to see a key again: keys are not shown by `list`. |
+| `list` | Show groups and users (API keys are not shown). |
 | `python -m app.scanner` | Run the scanner on its own (use `SCANNER=0` for uvicorn then). |
 
 ## Database
@@ -176,7 +186,7 @@ Tables and new columns are created automatically on start. The container image o
 for Postgres or MariaDB in the container, build your own image with the extra driver added to `backend/requirements.txt`.
 
 ## Add to Prowlarr
-Indexers > Add > **Generic Newznab**. URL `http://<host>:8000`, API path `/api`, API key from `python -m app.cli list`.
+Indexers > Add > **Generic Newznab**. URL `http://<host>:8000`, API path `/api`, API key of the user you made for it (`python -m app.cli create-user prowlarr`).
 Categories: 1000 Console, 2000 Movies (2030 SD, 2040 HD, 2045 UHD), 3000 Audio (3010 MP3, 3030 Audiobook, 3040 Lossless),
 4000 PC (4030 Mac, 4050 Games), 5000 TV (5030 SD, 5040 HD, 5045 UHD), 6000 XXX, 7000 Other (7020 Ebook).
 Use `python -m app.cli create-user NAME` for more keys.
