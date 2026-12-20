@@ -77,7 +77,7 @@ when a route is added without one.
 | SEC-07 Spotnet | **Verified** (fixed: F-05; open: O-01) | Spots, comments and moderator/author deletes are accepted only with a valid signature (or hashcash for self-signed spots). Reports are not signed (O-01). |
 | SEC-08 Resource limits | **Partially verified** (fixed: F-04, F-14; open: O-09) | Imports and maintenance already refuse to run twice at once (409). No load tests were run. |
 | SEC-09 Container | **Partially reviewed** (fixed: F-17 below; open: O-07) | Already non-root, `NoNewPrivileges`. Nothing was run under Podman here. |
-| SEC-10 Secrets | **Verified** (fixed: F-08) | Example files hold placeholders only. `git grep` found no credentials in the tree; the history was not scanned (shallow clone). |
+| SEC-10 Secrets | **Verified** (fixed: F-08) | Example files hold placeholders only. `git grep` found no credentials in the tree; the history was not scanned (shallow clone); the new `security.yml` scans it weekly. |
 | SEC-11 Supply chain | **Partially reviewed** (added audits; open: O-06) | Actions are already pinned to commit SHAs and workflow permissions are read-only except where a job needs more. |
 | SEC-12 Logging | **Needs manual review** | Not reviewed in depth. Only the start-up key message was changed (F-08). |
 | SEC-13 Data lifecycle | **Needs manual review** | Cleanup deletes in short chunks and the scanner keeps running; races between cleanup, scanning and NZB generation were not tested. |
@@ -172,7 +172,7 @@ Actions for the maintainer (nothing here was done automatically):
    taken from the upstream tags on 2026-12-20 (annotated tags resolved to the commit): Trivy `v0.36.0`
    (image scan, report only), Anchore sbom-action `v0.24.4` (SPDX SBOM, kept as a workflow artifact), Cosign
    installer `v4.1.4` (keyless signature), `attest-build-provenance` `v4.2.2` (provenance, pushed to the
-   registry) and gitleaks-action `v3.0.0` (whole history, in `security.yml`). They run only on pushes to `main`
+   registry) and gitleaks-action `v3.0.0` (in `security.yml`; pushes and pull requests scan their new commits, the weekly and manual runs scan the whole history; the report upload is off because it fails on the self-hosted runner). They run only on pushes to `main`
    and tags, never for pull requests, and have not run yet: check the first run after merging. Renovate keeps
    the pins current. Verify an image before deploying it:
 
