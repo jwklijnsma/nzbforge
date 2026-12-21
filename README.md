@@ -100,6 +100,9 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 
 See [docs/security-review.md](docs/security-review.md) for the threat model and limits.
 
+### Single sign-on
+Optional OIDC login for the web UI (authentik, Keycloak, ...): see [Single sign-on (OIDC)](#single-sign-on-oidc).
+
 ### Retention and cleanup
 | Option | Default | What it does |
 |---|---|---|
@@ -149,6 +152,33 @@ DOWNLOADER_URL=http://192.168.1.10:6789
 DOWNLOADER_USER=nzbget
 DOWNLOADER_PASS=tegbzn6789
 ```
+
+## Single sign-on (OIDC)
+With an OpenID Connect provider such as authentik or Keycloak, the web UI gets a "Sign in with single sign-on" button
+next to the API key. Create an OAuth2/OIDC application (confidential client, redirect URI `<public URL>/auth/callback`,
+scopes `openid profile email`, plus a `groups` claim if you use the group options) and set:
+
+| Option | Default | What it does |
+|---|---|---|
+| `OIDC_ISSUER` | – | Issuer URL, e.g. `https://auth.example.com/application/o/nzbforge/`. SSO is off while this is empty. |
+| `OIDC_CLIENT_ID` | – | Client ID. |
+| `OIDC_CLIENT_SECRET` | – | Client secret, or `OIDC_CLIENT_SECRET_FILE` with a path to a file that holds it. |
+| `PUBLIC_URL` | – | The URL users open, e.g. `https://nzbforge.example.com`. Needed for the redirect URI. |
+| `OIDC_ALLOWED_GROUPS` | – | Optional, comma-separated: only members of these groups (`groups` claim) may log in. |
+| `OIDC_ADMIN_GROUPS` | – | Optional, comma-separated: members are admin. Set again on every login, so removing someone from the group also removes admin. |
+| `OIDC_SESSION_HOURS` | `12` | How long a login lasts. |
+
+(In the env file the names carry the `NZBFORGE_` prefix, e.g. `NZBFORGE_OIDC_ISSUER`. The app refuses to start
+SSO when the issuer is set but one of the required values is missing.)
+
+- After the login the UI fetches the user's own API key (`/web/sso-key`), so search, the Admin tab and the NZB links work as before.
+  API keys keep working for Prowlarr, Sonarr, Radarr and scripts.
+- A user is created on the first login under their `preferred_username`. Signing out also ends the provider session.
+- The login is the authorization code flow with PKCE, `state` and `nonce`; issuer, audience, expiry and nonce of the ID token are checked.
+- Sessions live in memory: after a restart users log in again (one click while the provider session lasts).
+- **Account linking:** an SSO user is matched to a local user by name. A provider account called `admin` would get the local
+  admin's API key. Use a provider where user names cannot be chosen or changed, keep `admin` reserved there, and set
+  `OIDC_ALLOWED_GROUPS`. See finding O-02 in the [security review](docs/security-review.md).
 
 ## Command line
 Run inside the container with `podman exec nzbforge python -m app.cli ...`, or from `backend/` on a manual install.
