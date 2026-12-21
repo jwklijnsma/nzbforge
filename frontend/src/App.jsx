@@ -49,9 +49,9 @@ function makeApi(key) {
 function SignIn({ onKey }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
-  const [sso, setSso] = useState(false);
+  const [sso, setSso] = useState(null); // null until the server has said whether single sign-on is on
   useEffect(() => {
-    fetch("/web/sso").then((r) => r.json()).then((d) => setSso(!!d.enabled)).catch(() => {});
+    fetch("/web/sso").then((r) => r.json()).then((d) => setSso(!!d.enabled)).catch(() => setSso(false));
   }, []);
   const submit = async () => {
     try {
@@ -62,11 +62,17 @@ function SignIn({ onKey }) {
   return (
     <main className="signin">
       <h1>nzbforge</h1>
-      {sso && <p><a className="btn" href="/auth/login">Sign in with single sign-on</a></p>}
-      <p>{sso ? "Or enter" : "Enter"} your API key to search the index.</p>
-      <input type="password" value={value} placeholder="API key" autoFocus
-        onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} />
-      <button onClick={submit}>Sign in</button>
+      {sso === null ? null : sso ? (
+        // With single sign-on on, the API key is not a way to log in to the web page (keys stay valid for Prowlarr, scripts).
+        <p><a className="btn" href="/auth/login">Sign in with single sign-on</a></p>
+      ) : (
+        <>
+          <p>Enter your API key to search the index.</p>
+          <input type="password" value={value} placeholder="API key" autoFocus
+            onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} />
+          <button onClick={submit}>Sign in</button>
+        </>
+      )}
       {error && <p className="error">{error}</p>}
     </main>
   );

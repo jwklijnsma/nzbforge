@@ -415,3 +415,38 @@ def test_send_error_text_does_not_leak_internals(client, monkeypatch):
     monkeypatch.setattr(downloader, "send", boom)
     r = client.post("/web/release/send-leak/send", headers=H)
     assert r.status_code == 502 and "secret-host" not in r.text
+
+
+# ---------- API key IP allowlist (app/netacl.py) ----------
+def test_netacl_parsing_and_matching(monkeypatch):
+    from app import netacl
+    monkeypatch.delenv("NZBFORGE_API_ALLOWED_IPS", raising=False)
+    assert netacl.ip_allowed("203.0.113.9")  # off by default
+    monkeypatch.setenv("NZBFORGE_API_ALLOWED_IPS", "192.168.1.10, 10.0.0.0/8; fd00::/8, bogus")
+    assert netacl.ip_allowed("192.168.1.10") and netacl.ip_allowed("10.2.3.4") and netacl.ip_allowed("fd00::1")
+    assert not netacl.ip_allowed("192.168.1.11") and not netacl.ip_allowed("203.0.113.9")
+    assert netacl.ip_allowed("::ffff:10.2.3.4")  # an IPv4 client on a dual-stack socket
+    assert not netacl.ip_allowed("not-an-ip")
+    # a list of only bad entries lets nobody in instead of everybody
+    monkeypatch.setenv("NZBFORGE_API_ALLOWED_IPS", "bogus")
+    assert not netacl.ip_allowed("10.2.3.4")
+
+
+def test_api_key_refused_from_ip_outside_allowlist(client, monkeypatch):
+    monkeypatch.setenv("NZBFORGE_API_ALLOWED_IPS", "203.0.113.0/24")  # the test client is "testclient", not in it
+    assert client.get("/web/me", headers=H).status_code == 403
+    r = client.get("/api", params={"t": "search", "apikey": ADMIN_KEY})
+    assert "not allowed from this IP" in r.text
+    monkeypatch.setenv("NZBFORGE_API_ALLOWED_IPS", "testclient")  # not an IP: ignored, so still closed
+    assert client.get("/web/me", headers=H).status_code == 403
+
+
+def test_api_key_allowed_from_listed_ip_and_via_trusted_proxy(client, monkeypatch):
+    monkeypatch.setenv("NZBFORGE_API_ALLOWED_IPS", "198.51.100.7")
+    monkeypatch.setenv("NZBFORGE_API_TRUST_PROXY", "1")
+    ok = {**H, "X-Forwarded-For": "1.2.3.4, 198.51.100.7"}  # last entry = the one the proxy added
+    assert client.get("/web/me", headers=ok).status_code == 200
+    forged = {**H, "X-Forwarded-For": "198.51.100.7, 1.2.3.4"}
+    assert client.get("/web/me", headers=forged).status_code == 403
+    monkeypatch.delenv("NZBFORGE_API_TRUST_PROXY")
+    assert client.get("/web/me", headers=ok).status_code == 403  # header ignored without the option
