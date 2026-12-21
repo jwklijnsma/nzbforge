@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
 from . import fts, newznab as nz
-from . import cleanup, downloader, scanner, spotnet
+from . import cleanup, downloader, netacl, scanner, spotnet
 from .db import SessionLocal, init_db
 from .models import Collection, CollectionChunk, Group, Release, SpotComment, User
 from .nzb import build_nzb, content_disposition
@@ -179,6 +179,8 @@ def newznab_api(request: Request, db=Depends(get_db)):
     user = db.scalar(select(User).where(User.api_key == p.get("apikey", "")))
     if not user:
         return xml(nz.error_xml(100, "Incorrect user credentials"))
+    if not _key_ip_ok(request):
+        return xml(nz.error_xml(100, "API key not allowed from this IP address"))
 
     if t in ("search", "tvsearch", "movie"):
         limit = to_int(p.get("limit"), 50, 1, 100)
@@ -217,10 +219,20 @@ def newznab_api(request: Request, db=Depends(get_db)):
 
 
 # ---------- JSON API for the React front end ----------
-def current_user(x_api_key: str = Header(""), db=Depends(get_db)) -> User:
+def _key_ip_ok(request: Request) -> bool:
+    """API keys may be limited to NZBFORGE_API_ALLOWED_IPS (see netacl.py). A browser with a live SSO session
+    is exempt: it authenticated at the provider and only uses its key as a handle."""
+    if netacl.ip_allowed(netacl.client_ip(request)):
+        return True
+    return bool(OIDC_CLIENT and OIDC_CLIENT.session(request.cookies.get(OIDC_CLIENT.cookie)))
+
+
+def current_user(request: Request, x_api_key: str = Header(""), db=Depends(get_db)) -> User:
     user = db.scalar(select(User).where(User.api_key == x_api_key))
     if not user:
         raise HTTPException(401, "Invalid API key")
+    if not _key_ip_ok(request):
+        raise HTTPException(403, "This API key may not be used from your IP address")
     return user
 
 

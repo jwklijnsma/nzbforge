@@ -64,7 +64,7 @@ See [Security review](security-review.md) for the threat model and what each lim
 
 ## Single sign-on (OIDC)
 With an OpenID Connect provider such as authentik or Keycloak, the web UI gets a "Sign in with single sign-on" button
-next to the API key. Create an OAuth2/OIDC application (confidential client, redirect URI `<public URL>/auth/callback`,
+(and the API-key box is hidden). Create an OAuth2/OIDC application (confidential client, redirect URI `<public URL>/auth/callback`,
 scopes `openid profile email`, plus a `groups` claim if you use the group options) and set:
 
 | Option | Default | What it does |
@@ -82,12 +82,24 @@ SSO when the issuer is set but one of the required values is missing.)
 
 - After the login the UI fetches the user's own API key (`/web/sso-key`), so search, the Admin tab and the NZB links work as before.
   API keys keep working for Prowlarr, Sonarr, Radarr and scripts.
+- While SSO is on, the web login page shows only the single sign-on button: the API-key box is hidden. The server still accepts keys on `/api` and `X-Api-Key` (limit them with `API_ALLOWED_IPS`).
 - A user is created on the first login under their `preferred_username`. Signing out also ends the provider session.
 - The login is the authorization code flow with PKCE, `state` and `nonce`; issuer, audience, expiry and nonce of the ID token are checked.
 - Sessions live in memory: after a restart users log in again (one click while the provider session lasts).
 - **Account linking:** an SSO user is matched to a local user by name. A provider account called `admin` would get the local
   admin's API key. Use a provider where user names cannot be chosen or changed, keep `admin` reserved there, and set
   `OIDC_ALLOWED_GROUPS`. See finding O-02 in the [security review](security-review.md).
+
+## API key IP allowlist
+By default an API key works from anywhere. To limit keys to known clients (Prowlarr, Sonarr, Radarr, scripts, your LAN):
+
+| Option | Default | What it does |
+|---|---|---|
+| `API_ALLOWED_IPS` | – | Comma-separated IP addresses and networks, e.g. `192.168.1.10, 10.0.0.0/8, fd00::/8`. While it is empty there is no limit. When set, a request with an API key (`/api?apikey=...` or the `X-Api-Key` header) from any other address is refused. An entry that is not an address or network is ignored and logged; a list with only such entries lets nobody in. |
+| `API_TRUST_PROXY` | `0` | Set to `1` behind a reverse proxy: the client address is then the **last** `X-Forwarded-For` entry (the one your proxy added). Only set it when every request passes through such a proxy, otherwise clients could forge it. |
+
+- A browser with a live single sign-on session is not checked (it signed in at the provider); the list is for the keys.
+- Without SSO the web UI also signs in with an API key, so the list applies to the people using it too.
 
 ## Spotnet
 Real Spotnet spots, comments and spam reports; see [Spotnet](spotnet.md) for what each does.

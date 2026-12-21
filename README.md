@@ -173,6 +173,7 @@ SSO when the issuer is set but one of the required values is missing.)
 
 - After the login the UI fetches the user's own API key (`/web/sso-key`), so search, the Admin tab and the NZB links work as before.
   API keys keep working for Prowlarr, Sonarr, Radarr and scripts.
+- While SSO is on, the web login page shows only the single sign-on button (no API-key box). Limit where keys work with `API_ALLOWED_IPS`, see [Configuration](docs/configuration.md#api-key-ip-allowlist).
 - A user is created on the first login under their `preferred_username`. Signing out also ends the provider session.
 - The login is the authorization code flow with PKCE, `state` and `nonce`; issuer, audience, expiry and nonce of the ID token are checked.
 - Sessions live in memory: after a restart users log in again (one click while the provider session lasts).
