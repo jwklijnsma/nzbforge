@@ -11,6 +11,7 @@ Configured by environment (PREFIX = NZBFORGE):
   PREFIX_OIDC_CLIENT_SECRET       or PREFIX_OIDC_CLIENT_SECRET_FILE
   PREFIX_PUBLIC_URL               the URL users open, e.g. https://fixplan.example.com
   PREFIX_OIDC_ALLOWED_GROUPS      optional, comma separated: only members may log in
+  PREFIX_OIDC_ADMIN_GROUPS        optional, comma separated: members are admin (handled in main.py)
   PREFIX_OIDC_SESSION_HOURS       optional, default 12
 
 Sessions live in memory: a restart means logging in again (one click with an IdP session).

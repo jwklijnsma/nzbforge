@@ -22,22 +22,4 @@ thread to the log (`podman logs nzbforge`), which shows where it is stuck.
 
 ## Single sign-on (OIDC)
 
-With an OpenID Connect provider such as authentik, the web UI gets a "Sign in with single sign-on"
-button next to the API key. Create an OAuth2/OIDC application (confidential client, redirect URI
-`<public URL>/auth/callback`, scopes `openid profile email`) and set:
-
-| Variable | Value |
-|---|---|
-| `NZBFORGE_OIDC_ISSUER` | issuer URL, e.g. `https://auth.example.com/application/o/nzbforge/` |
-| `NZBFORGE_OIDC_CLIENT_ID` | client ID |
-| `NZBFORGE_OIDC_CLIENT_SECRET` | client secret, or `NZBFORGE_OIDC_CLIENT_SECRET_FILE` with a path |
-| `NZBFORGE_PUBLIC_URL` | the URL users open, e.g. `https://nzbforge.example.com` |
-| `NZBFORGE_OIDC_ALLOWED_GROUPS` | optional: comma-separated groups (`groups` claim) that may log in |
-| `NZBFORGE_OIDC_SESSION_HOURS` | optional, default 12 |
-| `NZBFORGE_OIDC_ADMIN_GROUPS` | optional: comma-separated groups whose members are admin (set on every login) |
-
-After the login the UI fetches the user's own API key (`/web/sso-key`), so search, the admin
-pages and the NZB links work as before. A user is created on the first login under their
-`preferred_username`. Signing out also ends the provider session. API keys keep working for
-Prowlarr, Sonarr and scripts. The login is the authorization code flow with PKCE, `state` and
-`nonce`; issuer, audience, expiry and nonce of the ID token are checked.
+Optional OIDC login for the web UI. All options and the account-linking caveat are in [Settings](configuration.md#single-sign-on-oidc); in the Podman env file the names carry the `NZBFORGE_` prefix (`~/.config/nzbforge/nzbforge.env`), then `systemctl --user restart nzbforge`.
