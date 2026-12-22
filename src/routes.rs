@@ -2,6 +2,7 @@ use laravel::inertia;
 use laravel::prelude::*;
 
 use crate::http::{api, web};
+use crate::sso;
 
 /// The web page: one Inertia page, everything else happens in React.
 pub fn pages(route: &mut Router) {
@@ -31,5 +32,11 @@ pub fn routes(route: &mut Router) {
     route.post("/web/maintenance/reindex", web::reindex);
     route.post("/web/maintenance/cleanup", web::cleanup);
     route.get("/web/spotnet", web::spotnet_status);
-    route.get("/web/sso", web::sso);
+
+    // Single sign-on (optional).
+    route.get("/web/sso", sso::info);
+    route.get("/web/sso-key", sso::key);
+    route.get("/auth/login", sso::login);
+    route.get("/auth/callback", sso::callback);
+    route.get("/auth/logout", sso::logout);
 }

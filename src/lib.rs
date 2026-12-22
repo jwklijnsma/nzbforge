@@ -14,6 +14,7 @@ pub mod runtime;
 pub mod scanner;
 pub mod schema;
 pub mod spotnet;
+pub mod sso;
 pub mod usenet;
 
 pub use app::{configure, trusted_hosts};

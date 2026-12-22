@@ -14,6 +14,7 @@ use crate::config::Api;
 use crate::downloader::Downloader;
 use crate::releases::{self, Search};
 use crate::runtime::{self, Import, Jobs};
+use crate::sso::{self, Sso};
 use crate::usenet::nzb;
 use crate::{maintenance, netacl, newznab, scanner, spotnet};
 
@@ -64,7 +65,12 @@ async fn user(config: &Api, request: &Request) -> Result<User, Fail> {
         return fail(StatusCode::UNAUTHORIZED, "Invalid API key");
     };
     let allowed = config.allowed_ips.as_deref().unwrap_or_default();
-    if !netacl::allowed(allowed, &super::api::client_ip(request, config)) {
+    // A browser signed in at the provider is not held to the address list.
+    if !netacl::allowed(allowed, &super::api::client_ip(request, config))
+        && sso::session(&laravel::config().section::<Sso>(), request)
+            .await?
+            .is_none()
+    {
         return fail(
             StatusCode::FORBIDDEN,
             "This API key may not be used from your IP address",
@@ -763,8 +769,4 @@ pub async fn maintenance_status(
 pub async fn spotnet_status(config: Section<Api>, request: Request) -> Reply {
     admin(&config, &request).await?;
     ok(spotnet::status().await?)
-}
-
-pub async fn sso() -> Json<Value> {
-    Json(json!({ "enabled": false }))
 }
