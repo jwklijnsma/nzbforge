@@ -315,6 +315,9 @@ pub async fn pass(
         });
 
         let count = groups.len();
+        // Posters and descriptions turn up during a long pass, not only after it.
+        let mut enriched = Instant::now();
+        let every = env_or("ENRICH_EVERY", 60);
         for (index, group) in groups.iter().enumerate() {
             jobs.with(|state| {
                 let scanner = &mut state.scanner;
@@ -343,12 +346,31 @@ pub async fn pass(
                         .await?;
                 }
             }
+            if enriched.elapsed().as_secs() >= every {
+                enrich().await;
+                enriched = Instant::now();
+            }
         }
         // Spotnet runs in every pass over all groups.
         if only.is_none() && crate::spotnet::enabled() {
             crate::spotnet::pull(&mut pool, jobs, &mut summary).await;
         }
+        let nfos = env_or("NFO_PER_PASS", 100);
+        if nfos > 0 {
+            jobs.with(|state| {
+                state.scanner.state = "reading NFO files".into();
+                state.scanner.group = None;
+            });
+            if let Err(error) = crate::metadata::fetch_nfos(&mut pool, nfos).await {
+                tracing::warn!("nfo: {error}");
+            }
+        }
         pool.close().await;
+        jobs.with(|state| {
+            state.scanner.state = "looking up metadata".into();
+            state.scanner.group = None;
+        });
+        enrich().await;
         Ok::<_, laravel::Error>(())
     }
     .await;
@@ -364,6 +386,13 @@ pub async fn pass(
         state.scanner.last_pass = Some(summary.clone());
     });
     result.map(|()| summary)
+}
+
+/// Details of new releases; a site that is down must not fail the pass.
+async fn enrich() {
+    if let Err(error) = crate::metadata::enrich_pending(&crate::metadata::settings()).await {
+        tracing::warn!("metadata lookup failed: {error}");
+    }
 }
 
 /// The groups most indexers start with.

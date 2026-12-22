@@ -5,6 +5,7 @@ pub mod console;
 pub mod downloader;
 pub mod http;
 pub mod maintenance;
+pub mod metadata;
 pub mod netacl;
 pub mod newznab;
 pub mod releases;

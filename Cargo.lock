@@ -2589,6 +2589,7 @@ name = "nzbforge"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "futures-util",
  "getrandom 0.3.4",
  "laravel-rust",
  "num-bigint 0.4.8",
