@@ -17,6 +17,21 @@ cd ../frontend && npm install && npm run build           # UI is then served by 
 # or `npm run dev` for hot reload on :5173 (proxies to :8000)
 ```
 
+## Laravel Rust port (in progress)
+nzbforge is being moved to [Laravel Rust](https://laravel.com/rust) (Rust 1.99 or later). The Python application
+above is still the one to run. So far the port has subject parsing, classification, NZB building and the read side
+of the Newznab API (`caps`, `search`, `tvsearch`, `movie`, `get`, `details`) on a SQLite database that the Python
+application filled. Not ported yet: the scanner, spots that were never downloaded, the word index, the web UI,
+single sign-on and the admin commands.
+
+```bash
+cargo test
+APP_KEY="base64:$(openssl rand -base64 32)" APP_URL=http://192.168.1.10:8765 \
+  DB_CONNECTION=sqlite DATABASE_URL=sqlite:////data/nzbforge.db cargo run -- serve --port 8765
+```
+In production the port only answers requests for the host in `APP_URL` (and its subdomains), so set it to the
+address Prowlarr uses.
+
 ## Run with Podman + systemd (Quadlet)
 Units for Podman 4.4+ are in [`deploy/podman`](deploy/podman): one `nzbforge` container (API + UI on :8000 and the
 header scanner in the same process) with the `nzbforge-data` volume (SQLite in `/data`).
