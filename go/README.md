@@ -31,7 +31,6 @@ docker exec nzbforge-go nzbforge add-group alt.binaries.example
 Or from `go/`, with Go 1.26 or newer and a C compiler. The `sqlite_fts5` tag is required:
 
 ```bash
-go mod tidy
 go build -tags sqlite_fts5 ./cmd/nzbforge
 ./nzbforge serve            # also: scan [--once], add-group NAME...
 ```
