@@ -2463,7 +2463,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "laravel-rust",
- "num-bigint 0.4.8",
+ "num-bigint 0.5.1",
  "regex",
  "roxmltree",
  "serde",
