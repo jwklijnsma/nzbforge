@@ -1,7 +1,7 @@
 {
- "spotter_key": "bNZu/sj1p/dfce29GllyKz+7xAbKf/dFKRVGesRmY7Qh7UgPX7KySeNdPRsXEb/X5mquMOGwZuxVAxlSBriuIQ==",
- "moderator_key": "tPf/goi6PQS/rIV0VtKOgf7CHegv5NdyDlzQdMkRuvyZb7XeYRU8Munr2/8X4TWkjId9PYqt9RX5fgh9F7cA9Q==",
- "other_key": "W1hTQdVrT9ZoaDSNjgZZ2Cy+z1qDi6yyWiIbF0+ZF7ILfEypCBimHV0ondwuVdqHCPiEHMK38YPGXyUZD855tQ==",
+ "spotter_public_modulus": "bNZu/sj1p/dfce29GllyKz+7xAbKf/dFKRVGesRmY7Qh7UgPX7KySeNdPRsXEb/X5mquMOGwZuxVAxlSBriuIQ==",
+ "moderator_public_modulus": "tPf/goi6PQS/rIV0VtKOgf7CHegv5NdyDlzQdMkRuvyZb7XeYRU8Munr2/8X4TWkjId9PYqt9RX5fgh9F7cA9Q==",
+ "other_public_modulus": "W1hTQdVrT9ZoaDSNjgZZ2Cy+z1qDi6yyWiIbF0+ZF7ILfEypCBimHV0ondwuVdqHCPiEHMK38YPGXyUZD855tQ==",
  "film": {
   "line": "1\tFtdtest Film (2024) 1080p | GRP\tSpotter <bNZu-ssj1p-sdfce29GllyKz-p7xAbKf-sdFKRVGesRmY7Qh7UgPX7KySeNdPRsXEb-sX5mquMOGwZuxVAxlSBriuIQ.R4uZ2xn9C0qLMxpfVfoElEkkmTYWMKqUkRST-sdiwRxwVWdXPOjLumv5VlTdsFzzHll5YbqR25Cwyi-sDNEkWWJg@17a09b11c02d04z00.1234567.abcd.1764504000.x.y.awFcRGLYaO6p5KC0Z4ftDa9Z8gPO0oSoGDg6NcgfO9ozulmDjSBWbeifzpnVJBrzxGqz-s6CNf1tgpGXI0f6c1g>\tMon, 30 Nov 2026 12:00:00 +0000\t<4c03d22972779x@spot.net>\t\t1000\t10",
   "id": "4c03d22972779x@spot.net"

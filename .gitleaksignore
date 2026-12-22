@@ -1,0 +1,3 @@
+# Public RSA moduli of the Spotnet test fixtures, not secrets: the field names in one commit looked like keys.
+2682f14bd3bff015f44e7312da5a25838f47bd38:tests/fixtures/spotnet.json:generic-api-key:3
+2682f14bd3bff015f44e7312da5a25838f47bd38:tests/fixtures/spotnet.json:generic-api-key:4
