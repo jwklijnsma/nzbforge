@@ -19,18 +19,26 @@ cd ../frontend && npm install && npm run build           # UI is then served by 
 
 ## Laravel Rust port (in progress)
 nzbforge is being moved to [Laravel Rust](https://laravel.com/rust) (Rust 1.99 or later). The Python application
-above is still the one to run. So far the port has subject parsing, classification, NZB building and the read side
-of the Newznab API (`caps`, `search`, `tvsearch`, `movie`, `get`, `details`) on a SQLite database that the Python
-application filled. Not ported yet: the scanner, spots that were never downloaded, the word index, the web UI,
-single sign-on and the admin commands.
+above is still the one to run.
+
+Ported: the Newznab API, the header scanner (binary groups), the word index for new databases, and the
+`add-group`, `create-user`, `rotate-key` and `list` commands. Both applications use the same SQLite tables.
+
+Not ported yet: Spotnet spots, metadata and NFOs, cleanup and the other scanner filters, parallel connections
+and compressed headers, the web UI and its JSON API, single sign-on, `import-groups` and `reindex`.
 
 ```bash
 cargo test
-APP_KEY="base64:$(openssl rand -base64 32)" APP_URL=http://192.168.1.10:8765 \
-  DB_CONNECTION=sqlite DATABASE_URL=sqlite:////data/nzbforge.db cargo run -- serve --host 0.0.0.0 --port 8765
+export APP_KEY="base64:$(openssl rand -base64 32)" DB_CONNECTION=sqlite
+export DATABASE_URL="sqlite:////data/nzbforge.db?mode=rwc"
+cargo run -- db:init
+cargo run -- add-group alt.binaries.example
+cargo run -- create-user admin --admin
+NNTP_HOST=news.example.com NNTP_USER=me NNTP_PASS=... cargo run -- scan --forever
+APP_URL=http://192.168.1.10:8765 cargo run -- serve --host 0.0.0.0 --port 8765
 ```
-In production the port only answers requests for the host in `APP_URL` (and its subdomains), so set it to the
-address Prowlarr uses.
+In production the server only answers for the host in `APP_URL` (and its subdomains). List other names or
+addresses that Prowlarr uses in `NZBFORGE_TRUSTED_HOSTS`, separated by commas.
 
 ## Run with Podman + systemd (Quadlet)
 Units for Podman 4.4+ are in [`deploy/podman`](deploy/podman): one `nzbforge` container (API + UI on :8000 and the

@@ -10,6 +10,10 @@ publish = false
 name = "app"
 
 [dependencies]
+getrandom = "0.3"
+sha1 = "0.10"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+webpki-roots = "1"
 laravel-rust = { version = "0.4", features = ["database-sqlite", "database-postgres", "database-mysql"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }

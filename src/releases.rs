@@ -4,6 +4,7 @@ use laravel::db::{self, col};
 use laravel::time::civil::DateTime;
 
 use crate::newznab::Item;
+use crate::schema;
 use crate::usenet::parser::search_name;
 
 /// Characters of a search text, and words of it, that are used.
@@ -85,6 +86,20 @@ pub fn terms(q: &str) -> Vec<String> {
         .collect()
 }
 
+/// The words of a search as an FTS5 query: each must be there, as a word or the start of one.
+pub fn match_query(q: &str) -> String {
+    q.chars()
+        .take(MAX_QUERY)
+        .collect::<String>()
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .take(MAX_TERMS)
+        .map(|word| format!("\"{word}\"*"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// `tt0012345` from whatever form the client sends the IMDb id in.
 pub fn imdb_id(raw: &str) -> Option<String> {
     let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
@@ -132,8 +147,16 @@ pub async fn search(
 ) -> laravel::Result<(Vec<Release>, u64)> {
     let mut query = db::table("releases");
 
-    for term in search.q.as_deref().map(terms).unwrap_or_default() {
-        query = query.filter(col("searchname").like(format!("%{term}%")));
+    let text = search.q.as_deref().unwrap_or_default();
+    let words = match_query(text);
+    if !words.is_empty() && schema::word_index_ready().await? {
+        query = query.filter(db::raw!(
+            "id in (select rowid from releases_fts where releases_fts match {words})"
+        ));
+    } else {
+        for term in terms(text) {
+            query = query.filter(col("searchname").like(format!("%{term}%")));
+        }
     }
 
     let ids: Vec<i64> = search
