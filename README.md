@@ -21,11 +21,17 @@ cd ../frontend && npm install && npm run build           # UI is then served by 
 nzbforge is being moved to [Laravel Rust](https://laravel.com/rust) (Rust 1.99 or later). The Python application
 above is still the one to run.
 
-Ported: the Newznab API, the header scanner (binary groups), the word index for new databases, and the
-`add-group`, `create-user`, `rotate-key` and `list` commands. Both applications use the same SQLite tables.
+Ported: the Newznab API; the header scanner for binary groups with compressed headers, parallel connections
+and its filters; `cleanup`; the word index for new databases; and the `add-group`, `create-user`, `rotate-key`
+and `list` commands. Both applications use the same SQLite tables.
 
-Not ported yet: Spotnet spots, metadata and NFOs, cleanup and the other scanner filters, parallel connections
-and compressed headers, the web UI and its JSON API, single sign-on, `import-groups` and `reindex`.
+Not ported yet: Spotnet spots, metadata and NFOs, the web UI and its JSON API, single sign-on, `import-groups`,
+`reindex`, and reclaiming disk space (`MAINTENANCE_VACUUM`).
+
+The scanner reads the same variables as the Python one: `NNTP_*`, `SCAN_BATCH`, `SCAN_INTERVAL`,
+`INITIAL_ARTICLES`, `INITIAL_DAYS`, `CATCH_UP_DAYS`, `SKIP_STALE_DAYS`, `SKIP_JUNK_AFTER`, `SKIP_JUNK_RATIO`,
+`MIN_COMPLETION`, `EXPIRE_DAYS`, `COLLECTION_MAX_DAYS`, `IMPORT_ADULT`, `SKIP_OBFUSCATED`, `RETENTION_DAYS`
+and `MAINTENANCE_AT`. It reads the groups one after another, each over all its connections.
 
 ```bash
 cargo test

@@ -1,12 +1,15 @@
 //! The admin commands of `backend/app/cli.py`, and the header scanner.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use laravel::console::{Console, command};
 use laravel::db::{self, col, values};
 
+use crate::cleanup::{self, Filters};
 use crate::scanner::{self, Group, Limits, Settings};
-use crate::{schema, usenet::nntp};
+use crate::schema;
+use crate::usenet::nntp::{self, Connector, Pool};
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
@@ -105,39 +108,73 @@ pub async fn list(console: &mut Console) -> laravel::Result<()> {
     Ok(())
 }
 
+fn flag(name: &str, default: bool) -> bool {
+    env(name).map_or(default, |v| {
+        ["1", "true", "yes", "on"].contains(&v.trim().to_lowercase().as_str())
+    })
+}
+
+fn filters() -> Filters {
+    Filters {
+        adult: flag("IMPORT_ADULT", true),
+        skip_obfuscated: flag("SKIP_OBFUSCATED", false),
+        retention_days: env_or("RETENTION_DAYS", 0),
+    }
+}
+
+fn settings() -> Settings {
+    let default = Settings::default();
+    Settings {
+        batch: env_or("SCAN_BATCH", default.batch),
+        initial_articles: env_or("INITIAL_ARTICLES", default.initial_articles),
+        initial_days: env_or("INITIAL_DAYS", default.initial_days),
+        catch_up_days: env_or("CATCH_UP_DAYS", default.catch_up_days),
+        skip_stale_days: env_or("SKIP_STALE_DAYS", default.skip_stale_days),
+        skip_junk_after: env_or("SKIP_JUNK_AFTER", default.skip_junk_after),
+        skip_junk_ratio: env_or("SKIP_JUNK_RATIO", default.skip_junk_ratio),
+        limits: Limits {
+            min_completion: env_or("MIN_COMPLETION", default.limits.min_completion),
+            expire_days: env_or("EXPIRE_DAYS", default.limits.expire_days),
+            collection_max_days: env_or("COLLECTION_MAX_DAYS", default.limits.collection_max_days),
+        },
+        filters: filters(),
+    }
+}
+
+fn connector(host: String) -> Connector {
+    let port = env_or("NNTP_PORT", 563);
+    let tls = env("NNTP_SSL").is_none_or(|v| v == "1");
+    let user = env("NNTP_USER").unwrap_or_default();
+    let password = env("NNTP_PASS").unwrap_or_default();
+    let compress = flag("NNTP_COMPRESS", true);
+    Arc::new(move || {
+        let (host, user, password) = (host.clone(), user.clone(), password.clone());
+        Box::pin(async move {
+            let mut client = nntp::connect(&host, port, tls).await?;
+            client.login(&user, &password).await?;
+            if compress {
+                client.compress().await?;
+            }
+            Ok(client)
+        })
+    })
+}
+
 async fn pass(console: &mut Console) -> laravel::Result<bool> {
     let Some(host) = env("NNTP_HOST") else {
         console.error("NNTP_HOST is not set.");
         return Ok(false);
     };
-    let tls = env("NNTP_SSL").is_none_or(|v| v == "1");
-    let settings = Settings {
-        batch: env_or("SCAN_BATCH", 10_000),
-        initial_articles: env_or("INITIAL_ARTICLES", 200_000),
-        limits: Limits {
-            min_completion: env_or("MIN_COMPLETION", 0.90),
-            expire_days: env_or("EXPIRE_DAYS", 3),
-        },
-    };
+    let settings = settings();
     let groups: Vec<Group> = db::table("groups")
         .filter(col("active").eq(true))
+        .order_by(col("name").asc())
         .get()
         .await?;
+    let mut pool = Pool::open(connector(host), env_or("NNTP_CONNECTIONS", 8).max(1)).await?;
     let mut failed = false;
     for group in groups {
-        // One connection per group: a failed group can't leave the next one a half-read reply.
-        let result = async {
-            let mut client = nntp::connect(&host, env_or("NNTP_PORT", 563), tls).await?;
-            let user = env("NNTP_USER").unwrap_or_default();
-            client
-                .login(&user, &env("NNTP_PASS").unwrap_or_default())
-                .await?;
-            let counts = scanner::pull(&mut client, &group, &settings).await?;
-            client.quit().await;
-            Ok::<_, laravel::Error>(counts)
-        }
-        .await;
-        match result {
+        match scanner::pull(&mut pool, &group, &settings).await {
             Ok((headers, made)) => {
                 console.info(format!(
                     "{}: {headers} headers, {made} releases",
@@ -147,24 +184,56 @@ async fn pass(console: &mut Console) -> laravel::Result<bool> {
             Err(error) => {
                 failed = true;
                 console.error(format!("{}: {error}", group.name));
+                let message: String = error.to_string().chars().take(255).collect();
+                db::table("groups")
+                    .filter(col("id").eq(group.id))
+                    .update(values! { last_error: message })
+                    .await?;
             }
         }
     }
+    pool.close().await;
     Ok(!failed)
+}
+
+async fn clean(console: &mut Console) -> laravel::Result<()> {
+    let removed = cleanup::run(&filters()).await?;
+    console.info(format!(
+        "cleanup: {} past retention, {} random names, {} adult",
+        removed.retention, removed.obfuscated, removed.adult
+    ));
+    Ok(())
+}
+
+/// Apply retention and the release filters to what is already there, and tidy the database.
+#[command("cleanup")]
+pub async fn cleanup_now(console: &mut Console) -> laravel::Result<()> {
+    clean(console).await
 }
 
 /// Pull new headers of every active group.
 #[command("scan")]
 pub async fn scan(
-    /// Keep running, one pass every SCAN_INTERVAL seconds.
+    /// Keep running: a pass every SCAN_INTERVAL seconds and the cleanup daily at MAINTENANCE_AT.
     #[arg(long)]
     forever: bool,
     console: &mut Console,
 ) -> laravel::Result<u8> {
+    let maintenance = std::env::var("MAINTENANCE_AT").unwrap_or_else(|_| "04:30".into());
+    let mut due = cleanup::next_run(&maintenance);
     loop {
-        let ok = pass(console).await?;
         if !forever {
-            return Ok(u8::from(!ok));
+            return Ok(u8::from(!pass(console).await?));
+        }
+        // A provider that is down for a while must not end the scanner.
+        if let Err(error) = pass(console).await {
+            console.error(format!("scan: {error}"));
+        }
+        if due.is_some_and(|due| laravel::time::Timestamp::now() >= due) {
+            if let Err(error) = clean(console).await {
+                console.error(format!("cleanup: {error}"));
+            }
+            due = cleanup::next_run(&maintenance);
         }
         tokio::time::sleep(Duration::from_secs(env_or("SCAN_INTERVAL", 300))).await;
     }

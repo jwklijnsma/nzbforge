@@ -62,6 +62,8 @@ async fn number(sql: &'static str) -> laravel::Result<i64> {
 }
 
 pub async fn create() -> laravel::Result<()> {
+    // Readers keep going while the scanner writes.
+    statement("PRAGMA journal_mode=WAL").await?;
     for sql in TABLES {
         statement(sql).await?;
     }

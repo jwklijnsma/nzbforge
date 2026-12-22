@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 
-use crate::usenet::nntp::Nntp;
+use crate::cleanup::Filters;
+use crate::usenet::nntp::{Nntp, Pool};
 use crate::usenet::parser::{
     Subject, categorize, extract_title, file_exts, parse_subject, release_info, search_name,
 };
@@ -231,6 +232,8 @@ pub enum Verdict {
 pub struct Limits {
     pub min_completion: f64,
     pub expire_days: i64,
+    /// Drop a collection this long after its newest part, complete or not. 0 = never.
+    pub collection_max_days: i64,
 }
 
 /// What to do with a collection. `idle`: seconds since its newest part was posted; `behind`: how far the
@@ -256,7 +259,9 @@ pub fn verdict(
     let enough = completion >= limits.min_completion && idle > 7200 && behind > 7200;
     if whole || enough {
         Verdict::Ready
-    } else if idle > limits.expire_days * 86_400 && behind > 6 * 3600 {
+    } else if (idle > limits.expire_days * 86_400 && behind > 6 * 3600)
+        || (limits.collection_max_days > 0 && idle > limits.collection_max_days * 86_400)
+    {
         Verdict::Stale
     } else {
         Verdict::Wait
@@ -267,6 +272,7 @@ async fn make_release(
     collection: &Collection,
     group: &str,
     files: BTreeMap<String, FileData>,
+    filters: &Filters,
 ) -> laravel::Result<bool> {
     let key = format!("{group}|{}|{}", collection.poster, collection.base);
     let guid: String = Sha1::digest(key.as_bytes())
@@ -299,6 +305,9 @@ async fn make_release(
     let base = &collection.base;
     let (category, season, episode) =
         categorize(base, &file_exts(files.keys().map(String::as_str)));
+    if !filters.wanted(base, category) {
+        return Ok(false);
+    }
     let (title, year) = extract_title(base);
     let info = release_info(base);
     db::table("releases")
@@ -338,8 +347,9 @@ pub async fn finalize(
     group_id: i64,
     group: &str,
     pulled_to: i64,
-    limits: &Limits,
+    settings: &Settings,
 ) -> laravel::Result<u64> {
+    let limits = &settings.limits;
     let now = laravel::time::Timestamp::now().as_second();
     let mut made = 0;
     let mut after = 0;
@@ -383,7 +393,8 @@ pub async fn finalize(
             }
             if verdict == Verdict::Ready {
                 let files = collection_parts(collection.id, data).await?;
-                made += u64::from(make_release(&collection, group, files).await?);
+                made +=
+                    u64::from(make_release(&collection, group, files, &settings.filters).await?);
             }
             db::table("collection_chunks")
                 .filter(col("collection_id").eq(collection.id))
@@ -403,63 +414,258 @@ pub struct Group {
     pub name: String,
     pub last_article: i64,
     pub pulled_to: Option<DateTime>,
+    pub headers_seen: Option<i64>,
+    pub binaries_seen: Option<i64>,
 }
 
 pub struct Settings {
     pub batch: u64,
     pub initial_articles: u64,
+    /// A group never pulled starts at its first article of this many days ago. 0 = off.
+    pub initial_days: i64,
+    /// A group far behind jumps ahead to this many days ago. 0 = off.
+    pub catch_up_days: i64,
+    /// Don't start on a group without posts in this many days. 0 = off.
+    pub skip_stale_days: i64,
+    /// Switch a group off when, after this many headers, hardly any are binary posts. 0 = off.
+    pub skip_junk_after: i64,
+    pub skip_junk_ratio: f64,
     pub limits: Limits,
+    pub filters: Filters,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            batch: 10_000,
+            initial_articles: 200_000,
+            initial_days: 0,
+            catch_up_days: 0,
+            skip_stale_days: 30,
+            skip_junk_after: 50_000,
+            skip_junk_ratio: 0.01,
+            limits: Limits {
+                min_completion: 0.90,
+                expire_days: 3,
+                collection_max_days: 0,
+            },
+            filters: Filters::default(),
+        }
+    }
+}
+
+/// Groups at least this many headers behind are looked at for catching up.
+const CATCH_UP_MIN: u64 = 100_000;
+
+fn overview_date(line: &str) -> Option<i64> {
+    parse_date(line.split('\t').nth(3)?)
+}
+
+/// Posting date of the newest article still on the server.
+async fn newest_date(nntp: &mut Nntp, first: u64, last: u64) -> std::io::Result<Option<i64>> {
+    if last < first || last == 0 {
+        return Ok(None);
+    }
+    let lines = nntp.xover(first.max(last.saturating_sub(20)), last).await?;
+    Ok(lines.iter().rev().find_map(|l| overview_date(l)))
+}
+
+/// Posting date of the first article at or after `from` that still exists (gaps are common).
+async fn date_near(nntp: &mut Nntp, mut from: u64, last: u64) -> std::io::Result<Option<i64>> {
+    let mut span = 50;
+    while from <= last && span <= 50_000 {
+        let lines = nntp.xover(from, last.min(from + span - 1)).await?;
+        if let Some(date) = lines.iter().find_map(|l| overview_date(l)) {
+            return Ok(Some(date));
+        }
+        from += span;
+        span *= 4;
+    }
+    Ok(None)
+}
+
+/// First article number posted at or after `since`, by binary search as Spotweb does: about twenty
+/// small requests instead of reading millions of headers to get there.
+pub async fn article_at(
+    nntp: &mut Nntp,
+    first: u64,
+    last: u64,
+    since: i64,
+) -> std::io::Result<u64> {
+    if date_near(nntp, first, last)
+        .await?
+        .is_none_or(|d| d >= since)
+    {
+        return Ok(first);
+    }
+    let (mut low, mut high) = (first, last);
+    while high - low > 1000 {
+        let middle = (low + high) / 2;
+        match date_near(nntp, middle, high).await? {
+            Some(date) if date < since => low = middle,
+            _ => high = middle,
+        }
+    }
+    Ok(low)
+}
+
+async fn switch_off(group_id: i64, reason: String) -> laravel::Result<()> {
+    tracing::info!("group {group_id} switched off: {reason}");
+    let message: String = format!("Skipped: {reason}").chars().take(255).collect();
+    db::table("groups")
+        .filter(col("id").eq(group_id))
+        .update(values! { active: false, last_error: message })
+        .await?;
+    Ok(())
+}
+
+/// Where to start reading a group: None when it is switched off as dead or has nothing to read.
+async fn start(
+    pool: &mut Pool,
+    group: &Group,
+    settings: &Settings,
+    first: u64,
+    last: u64,
+) -> laravel::Result<Option<u64>> {
+    if last < first || last == 0 {
+        return Ok(None);
+    }
+    let now = laravel::time::Timestamp::now().as_second();
+    let mut read = group.last_article.max(0) as u64;
+    if read > last {
+        read = 0; // the provider renumbered the group
+    }
+    let mut nntp = pool.take().await?;
+    nntp.select(&group.name).await?;
+    let mut from = None;
+    if read == 0 {
+        if settings.skip_stale_days > 0 || settings.initial_days > 0 {
+            let newest = newest_date(&mut nntp, first, last).await?;
+            if let Some(newest) = newest {
+                db::table("groups")
+                    .filter(col("id").eq(group.id))
+                    .update(values! { newest_post: stored(newest) })
+                    .await?;
+                let days = settings.skip_stale_days;
+                if days > 0 && newest < now - days * 86_400 {
+                    pool.put(nntp);
+                    switch_off(
+                        group.id,
+                        format!("no new posts in {days} days (SKIP_STALE_DAYS)"),
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+                if settings.initial_days > 0 {
+                    let since = now - settings.initial_days * 86_400;
+                    from = Some(article_at(&mut nntp, first, last, since).await?);
+                }
+            }
+        }
+    } else if settings.catch_up_days > 0 && last - read > CATCH_UP_MIN {
+        let since = now - settings.catch_up_days * 86_400;
+        let next = first.max(read + 1);
+        if date_near(&mut nntp, next, last)
+            .await?
+            .is_some_and(|d| d < since)
+        {
+            read = read.max(
+                article_at(&mut nntp, next, last, since)
+                    .await?
+                    .saturating_sub(1),
+            );
+        }
+    }
+    pool.put(nntp);
+    Ok(Some(match read {
+        0 => (last + 1)
+            .saturating_sub(settings.initial_articles)
+            .max(first)
+            .max(from.unwrap_or(0)),
+        read => (read + 1).max(first),
+    }))
 }
 
 /// Read a group from where it was left to its newest article, then build its releases.
 pub async fn pull(
-    nntp: &mut Nntp,
+    pool: &mut Pool,
     group: &Group,
     settings: &Settings,
 ) -> laravel::Result<(u64, u64)> {
-    let (first, last) = nntp.group(&group.name).await?;
-    let mut from = match group.last_article.max(0) as u64 {
-        0 => (last + 1)
-            .saturating_sub(settings.initial_articles)
-            .max(first),
-        read => (read + 1).max(first),
-    };
+    let (first, last) = pool.group(&group.name).await?;
+    let group_id = group.id;
+    db::table("groups")
+        .filter(col("id").eq(group_id))
+        .update(values! {
+            server_first: first as i64,
+            server_last: last as i64,
+            last_error: None::<String>,
+        })
+        .await?;
     let mut headers = 0;
     let mut pulled_to = match group.pulled_to {
         Some(time) => unix(time)?,
         None => 0,
     };
-    while from <= last {
-        let to = last.min(from + settings.batch.max(1) - 1);
-        let lines = nntp.xover(from, to).await?;
-        headers += lines.len() as u64;
-        let now = laravel::time::Timestamp::now().as_second();
-        let parsed: Vec<Header> = lines
-            .iter()
-            .filter_map(|l| parse_overview(l, now))
+    let mut seen = group.headers_seen.unwrap_or(0);
+    let mut binaries = group.binaries_seen.unwrap_or(0);
+    let batch = settings.batch.max(1);
+    let mut next = start(pool, group, settings, first, last).await?;
+
+    while let Some(from) = next.filter(|&from| from <= last) {
+        // One range per connection; they are saved in order, so the position only moves over saved headers.
+        let ranges: Vec<(u64, u64)> = (0..pool.size() as u64)
+            .map(|i| from + i * batch)
+            .take_while(|&a| a <= last)
+            .map(|a| (a, last.min(a + batch - 1)))
             .collect();
-        pulled_to = parsed
-            .iter()
-            .map(|h| h.when.min(now))
-            .fold(pulled_to, i64::max);
-        // A batch and the position it moves the group to are saved together or not at all.
-        let group_id = group.id;
-        let mut transaction = Some(parsed);
-        db::transaction(async |_| {
-            ingest(group_id, transaction.take().unwrap_or_default()).await?;
-            db::table("groups")
-                .filter(col("id").eq(group_id))
-                .update(values! {
-                    last_article: to as i64,
-                    pulled_to: stored(pulled_to),
-                    scanned_at: stored(now),
-                })
+        next = ranges.last().map(|&(_, to)| to + 1);
+        let results = pool.overviews(&group.name, &ranges).await;
+        for (&(_, to), lines) in ranges.iter().zip(results) {
+            let lines = lines?;
+            headers += lines.len() as u64;
+            let now = laravel::time::Timestamp::now().as_second();
+            let parsed: Vec<Header> = lines
+                .iter()
+                .filter_map(|l| parse_overview(l, now))
+                .collect();
+            pulled_to = parsed
+                .iter()
+                .map(|h| h.when.min(now))
+                .fold(pulled_to, i64::max);
+            seen += lines.len() as i64;
+            binaries += parsed.len() as i64;
+            // A batch and the position it moves the group to are saved together or not at all.
+            let mut pending = Some(parsed);
+            db::transaction(async |_| {
+                ingest(group_id, pending.take().unwrap_or_default()).await?;
+                db::table("groups")
+                    .filter(col("id").eq(group_id))
+                    .update(values! {
+                        last_article: to as i64,
+                        pulled_to: stored(pulled_to),
+                        scanned_at: stored(now),
+                        headers_seen: seen,
+                        binaries_seen: binaries,
+                    })
+                    .await?;
+                Ok(())
+            })
+            .await?;
+            let junk = settings.skip_junk_after > 0
+                && seen >= settings.skip_junk_after
+                && (binaries as f64) < settings.skip_junk_ratio * seen as f64;
+            if junk {
+                switch_off(
+                    group_id,
+                    format!("{binaries} binary posts in {seen} headers (SKIP_JUNK_RATIO)"),
+                )
                 .await?;
-            Ok(())
-        })
-        .await?;
-        from = to + 1;
+                next = None;
+                break;
+            }
+        }
     }
-    let made = finalize(group.id, &group.name, pulled_to, &settings.limits).await?;
+    let made = finalize(group_id, &group.name, pulled_to, settings).await?;
     Ok((headers, made))
 }
