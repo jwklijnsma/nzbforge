@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 
 use laravel::Application;
+use laravel::config::database::{ConnectionConfig, Source};
 use laravel::foundation::ApplicationBuilder;
 use laravel::inertia;
 use laravel::prelude::*;
@@ -16,6 +17,7 @@ pub fn configure() -> ApplicationBuilder {
             routing.web(crate::routes::pages);
             routing.routes(crate::routes::routes);
         })
+        .with_config(|config, _| database(config))
         .with_services(|app| {
             app.instance(Jobs::default());
             app.instance(Due::default());
@@ -25,11 +27,20 @@ pub fn configure() -> ApplicationBuilder {
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });
+            // A reverse proxy on the same machine tells the address people use.
+            let proxies =
+                std::env::var("FORWARDED_ALLOW_IPS").unwrap_or_else(|_| "127.0.0.1,::1".into());
+            if let Err(error) = middleware.try_trust_proxies(trusted_hosts(&proxies)) {
+                tracing::warn!("trusting no proxies: {error}");
+            }
             // Without this, production answers only the host in APP_URL, while Prowlarr may use a
             // name or an address. NZBFORGE_TRUSTED_HOSTS lists the others.
             let hosts = trusted_hosts(&std::env::var("NZBFORGE_TRUSTED_HOSTS").unwrap_or_default());
             if !hosts.is_empty() {
                 middleware.trust_hosts(hosts);
+            } else if std::env::var_os("APP_URL").is_none() {
+                // With no address configured at all, every name the server is reached by is fine.
+                middleware.trust_hosts(["*"]);
             }
         })
         // The scanner and the daily cleanup run inside the web server.
@@ -40,10 +51,52 @@ pub fn configure() -> ApplicationBuilder {
                 .immediately()
                 .when(|host| host.is_server());
             ticks
+                .every(60.seconds(), crate::schema::build_word_index)
+                .name("search-index")
+                .immediately()
+                .when(|host| host.is_server());
+            ticks
                 .every(60.seconds(), maintenance_tick)
                 .name("maintenance")
                 .when(|host| host.is_server());
         })
+}
+
+/// The SQLite settings, and database addresses as the earlier Python version wrote them.
+fn database(config: &mut laravel::config::Config) {
+    let name = config.database.default.clone();
+    let Some(connection) = config.database.connections.get_mut(&name) else {
+        return;
+    };
+    let Source::Url(url) = &mut connection.source else {
+        return;
+    };
+    if !url.starts_with("sqlite:") {
+        return;
+    }
+    *url = sqlite_url(url);
+    for sql in [
+        // The scanner and the web requests share the file.
+        "PRAGMA busy_timeout=30000",
+        "PRAGMA synchronous=NORMAL",
+        "PRAGMA cache_size=-131072",
+        "PRAGMA temp_store=MEMORY",
+        "PRAGMA journal_size_limit=536870912",
+    ] {
+        *connection =
+            std::mem::replace(connection, ConnectionConfig::new("sqlite::memory:")).initialize(sql);
+    }
+}
+
+/// `sqlite:///file` is relative to the working directory, as SQLAlchemy reads it, and a file that
+/// does not exist yet is created.
+pub fn sqlite_url(url: &str) -> String {
+    if url.contains(":memory:") || url.contains('?') {
+        return url.to_string();
+    }
+    let path = url.trim_start_matches("sqlite:");
+    let path = path.strip_prefix("///").unwrap_or(path);
+    format!("sqlite:{path}?mode=rwc")
 }
 
 /// Runs the cleanup once a day at MAINTENANCE_AT (server time; empty turns it off).

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::usenet::nzb;
 
-/// The same variables the Python application reads.
+/// Read from the environment.
 #[derive(Clone, Section)]
 pub struct Downloader {
     /// nzbget or sabnzbd.

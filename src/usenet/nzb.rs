@@ -8,7 +8,16 @@ use serde_json::Value;
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE nzb PUBLIC \"-//newzBin//DTD NZB 1.1//EN\" \"http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd\">\n";
 
 /// Upper bound on the segments of one NZB, so one pathological release can't build an unbounded document.
-pub const MAX_SEGMENTS: usize = 1_000_000;
+/// NZB_MAX_SEGMENTS.
+pub fn max_segments() -> usize {
+    static LIMIT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        std::env::var("NZB_MAX_SEGMENTS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(1_000_000)
+    });
+    *LIMIT
+}
 
 /// One file of a release, as stored in `releases.files_data`.
 #[derive(Deserialize)]
@@ -135,7 +144,7 @@ pub fn build(release: &Release, files: &[File]) -> Result<String, TooManySegment
                 continue;
             }
             segments += 1;
-            if segments > MAX_SEGMENTS {
+            if segments > max_segments() {
                 return Err(TooManySegments);
             }
             let _ = write!(

@@ -1,4 +1,4 @@
-//! Newznab XML: capabilities, errors and the RSS search results (port of `backend/app/newznab.py`).
+//! Newznab XML: capabilities, errors and the RSS search results.
 
 use std::fmt::Write;
 

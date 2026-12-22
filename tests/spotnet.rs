@@ -1,4 +1,4 @@
-//! Spotnet against articles signed by the test helpers of the Python application
+//! Spotnet against signed articles
 //! (`tests/fixtures/spotnet.json`), and against a scripted news server.
 
 use std::sync::Arc;
@@ -79,7 +79,7 @@ fn signatures_and_hashes() {
     ));
     assert!(!parse::hashcash_ok(text(&f["no_hashcash_id"])));
     assert!(parse::hashcash_ok(text(&f["film"]["id"])));
-    // The values the Python application gives.
+    // The values these articles stand for.
     for (value, id) in [
         ("abcd", "G33FcA"),
         ("xyz12345", "nq3DZw"),

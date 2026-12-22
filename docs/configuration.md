@@ -1,6 +1,6 @@
 # Configuration
 
-All settings are environment variables. Put them in `backend/.env` (manual install) or in the env file the Podman
+All settings are environment variables. Put them in `.env` (manual install) or in the env file the Podman
 unit reads (`~/.config/nzbforge/nzbforge.env` rootless, `/etc/nzbforge/nzbforge.env` rootful), one `KEY=value` per line.
 In the Podman env file, don't put quotes or comments after a value. After a change, restart nzbforge
 (`systemctl --user restart nzbforge`, or without `--user` for rootful).
@@ -8,8 +8,8 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 ## General
 | Option | Default | What it does |
 |---|---|---|
-| `DATABASE_URL` | `sqlite:///./nzbforge.db` (container: `sqlite:////data/nzbforge.db`) | Database. SQLite, Postgres or MariaDB, see [Database](database.md). |
-| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `python -m app.cli rotate-key NAME`. |
+| `DATABASE_URL` | `sqlite:///nzbforge.db` (container: `sqlite:////data/nzbforge.db`) | The SQLite database, see [Database](database.md). |
+| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `nzbforge rotate-key NAME` ([Command line](cli.md)). |
 | `SCANNER` | `auto` | Header scanner inside the web process. `auto`: on when `NNTP_HOST` is set. `1`: always on. `0`: off (pulling by hand from the Admin tab still works). |
 
 ## Usenet server
@@ -56,7 +56,6 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 ## Security
 | Option | Default | What it does |
 |---|---|---|
-| `API_DOCS` | `0` | `1` serves the interactive API docs (`/docs`, `/redoc`, `/openapi.json`). They list every route without an API key, so they are off by default; the page needs a CDN, which the UI's content security policy does not allow, so use it on a development copy. |
 | `NZB_MAX_SEGMENTS` | `1000000` | Most segments one generated NZB may hold (about 100 MB of XML). A release with more is refused with an error. |
 | `NNTP_MAX_RESPONSE_MB` | `512` | See [Usenet server](#usenet-server). |
 
@@ -144,13 +143,15 @@ Shows a **Send** button in the spot list and spot view.
 | `DOWNLOADER_PRIORITY` | `normal` | Priority of NZBs sent with **Send**: `low`, `normal`, `high`, `veryhigh` or `force` (starts at once, even when the queue is paused). |
 
 ## Web server
-These are uvicorn options, on the command line rather than in the env file (the container already uses them):
+| Option | Default | What it does |
+|---|---|---|
+| `APP_URL` | – | The address the server is used on, e.g. `http://192.168.1.10:8000`. When set, only that host (and its subdomains) is answered; when empty, any name is. |
+| `NZBFORGE_TRUSTED_HOSTS` | – | More host names or addresses to answer, comma-separated (for example the one Prowlarr uses). |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` | Reverse proxies whose `X-Forwarded-*` headers are used, so NZB links get the right host and scheme. `*` trusts whoever connects. |
+| `APP_KEY` | container: made on first start, kept in `/data/app.key` | Signs cookies. |
+| `PORT` | `8000` | Container only: where it listens. On a manual install use `serve --host ... --port ...`. |
 
-| Option | What it does |
-|---|---|
-| `--host 0.0.0.0 --port 8000` | Where the API and UI listen. In the Podman unit change `PublishPort=8000:8000` instead. |
-| `--proxy-headers` | Behind a reverse proxy: use the `X-Forwarded-*` headers so NZB links in the API get the right host and scheme. |
-| `--workers` | Keep at 1 (the default): every worker would start its own scanner. |
+Run one server: every server starts its own scanner.
 
 ## Example
 ```ini

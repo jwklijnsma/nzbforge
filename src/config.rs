@@ -1,6 +1,6 @@
 use laravel::config::Section;
 
-/// The same variables the Python application reads.
+/// Read from the environment.
 #[derive(Clone, Section)]
 pub struct Api {
     /// Addresses and networks that may use an API key; empty allows every address.

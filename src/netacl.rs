@@ -1,4 +1,4 @@
-//! IP allowlist for API keys, `NZBFORGE_API_ALLOWED_IPS` (port of `backend/app/netacl.py`).
+//! IP allowlist for API keys, `NZBFORGE_API_ALLOWED_IPS`.
 
 use std::net::IpAddr;
 

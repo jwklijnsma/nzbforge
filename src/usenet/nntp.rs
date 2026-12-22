@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use flate2::{Decompress, FlushDecompress, Status};
@@ -13,10 +13,28 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs};
 
-/// The provider is a third party: one reply may not take more than this.
-const MAX_REPLY: usize = 512 << 20;
 const MAX_LINE: usize = 1 << 16;
-const TIMEOUT: Duration = Duration::from_secs(60);
+
+fn number(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(default)
+}
+
+/// The provider is a third party: one reply may not take more than this.
+fn max_reply() -> usize {
+    static BYTES: LazyLock<usize> =
+        LazyLock::new(|| (number("NNTP_MAX_RESPONSE_MB", 512) as usize) << 20);
+    *BYTES
+}
+
+/// How long a connection may stay silent.
+fn read_timeout() -> Duration {
+    static WAIT: LazyLock<Duration> =
+        LazyLock::new(|| Duration::from_secs(number("NNTP_TIMEOUT", 60).max(1)));
+    *WAIT
+}
 
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
@@ -35,7 +53,12 @@ fn fail(message: impl Into<String>) -> std::io::Error {
 }
 
 pub async fn connect(host: &str, port: u16, tls: bool) -> std::io::Result<Nntp> {
-    let tcp = timeout(TIMEOUT, TcpStream::connect((host, port))).await??;
+    let wait = Duration::from_secs(number("NNTP_CONNECT_TIMEOUT", 30).max(1));
+    timeout(wait, open(host, port, tls)).await?
+}
+
+async fn open(host: &str, port: u16, tls: bool) -> std::io::Result<Nntp> {
+    let tcp = TcpStream::connect((host, port)).await?;
     let stream: Box<dyn Stream> = if tls {
         let roots = RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
@@ -47,7 +70,7 @@ pub async fn connect(host: &str, port: u16, tls: bool) -> std::io::Result<Nntp> 
             .with_no_client_auth();
         let name = ServerName::try_from(host.to_string()).map_err(|e| fail(e.to_string()))?;
         let connector = TlsConnector::from(Arc::new(config));
-        Box::new(timeout(TIMEOUT, connector.connect(name, tcp)).await??)
+        Box::new(connector.connect(name, tcp).await?)
     } else {
         Box::new(tcp)
     };
@@ -72,7 +95,7 @@ impl Nntp {
     async fn line(&mut self, limit: usize) -> std::io::Result<Vec<u8>> {
         let mut line = Vec::new();
         let mut reader = (&mut self.stream).take(limit as u64 + 1);
-        timeout(TIMEOUT, reader.read_until(b'\n', &mut line)).await??;
+        timeout(read_timeout(), reader.read_until(b'\n', &mut line)).await??;
         if line.len() > limit {
             return Err(fail("reply is too large"));
         }
@@ -97,8 +120,8 @@ impl Nntp {
             return Err(fail("control character in NNTP command"));
         }
         let line = format!("{command}\r\n");
-        timeout(TIMEOUT, self.stream.write_all(line.as_bytes())).await??;
-        timeout(TIMEOUT, self.stream.flush()).await??;
+        timeout(read_timeout(), self.stream.write_all(line.as_bytes())).await??;
+        timeout(read_timeout(), self.stream.flush()).await??;
         self.status().await
     }
 
@@ -155,7 +178,7 @@ impl Nntp {
         let mut groups = Vec::new();
         let mut size = 0;
         loop {
-            let line = self.line(MAX_REPLY - size).await?;
+            let line = self.line(max_reply() - size).await?;
             if line.trim_ascii_end() == b"." {
                 return Ok(groups);
             }
@@ -208,7 +231,7 @@ impl Nntp {
         let mut lines = Vec::new();
         let mut size = 0;
         loop {
-            let mut line = self.line(MAX_REPLY - size).await?;
+            let mut line = self.line(max_reply() - size).await?;
             size += line.len();
             while line.last().is_some_and(|&b| b == b'\n' || b == b'\r') {
                 line.pop();
@@ -232,7 +255,7 @@ impl Nntp {
             return Err(fail(format!("XOVER: {code} {message}")));
         }
         // Overview lines start with a number; zlib (0x78) or gzip (0x1f) means compressed.
-        let first = timeout(TIMEOUT, self.stream.fill_buf())
+        let first = timeout(read_timeout(), self.stream.fill_buf())
             .await??
             .first()
             .copied();
@@ -241,7 +264,7 @@ impl Nntp {
         }
         let mut data = Vec::new();
         loop {
-            let line = self.line(MAX_REPLY - data.len()).await?;
+            let line = self.line(max_reply() - data.len()).await?;
             if line.trim_ascii_end() == b"." {
                 return Ok(data);
             }
@@ -260,7 +283,7 @@ impl Nntp {
         let mut out = Vec::with_capacity(1 << 16);
         loop {
             let listed = out.ends_with(b"\r\n.\r\n") || out == b".\r\n";
-            let wait = if listed { TRAILER_WAIT } else { TIMEOUT };
+            let wait = if listed { TRAILER_WAIT } else { read_timeout() };
             let input = match timeout(wait, self.stream.fill_buf()).await {
                 Ok(input) => input?,
                 Err(_) if listed => break,
@@ -276,7 +299,7 @@ impl Nntp {
                 .map_err(|e| fail(e.to_string()))?;
             let used = (unpacker.total_in() - before) as usize;
             self.stream.consume(used);
-            if out.len() > MAX_REPLY {
+            if out.len() > max_reply() {
                 return Err(fail("reply is too large"));
             }
             if status == Status::StreamEnd {
@@ -335,7 +358,9 @@ pub type Connector =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = std::io::Result<Nntp>> + Send>> + Send + Sync>;
 
 /// Tries per request, each on a working connection.
-const TRIES: u32 = 4;
+fn retries() -> u32 {
+    number("NNTP_RETRIES", 4).clamp(1, 100) as u32
+}
 
 /// The connections of one pass. Overview ranges are fetched side by side, one per connection.
 pub struct Pool {
@@ -371,7 +396,7 @@ async fn fetch(
         match result {
             Ok((connection, lines)) => return (Some(connection), Ok(lines)),
             // The failed connection was dropped with the error: the next try opens a new one.
-            Err(error) if tries >= TRIES => return (None, Err(error)),
+            Err(error) if tries >= retries() => return (None, Err(error)),
             Err(error) => {
                 tracing::info!("retrying {group} {from}-{to}: {error}");
                 tokio::time::sleep(Duration::from_millis(500 * u64::from(tries))).await;

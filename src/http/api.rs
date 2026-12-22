@@ -30,7 +30,7 @@ struct Params {
     tmdbid: Option<String>,
 }
 
-/// Digits only, as the Python application accepts them.
+/// Digits only.
 fn number(value: &Option<String>) -> Option<i64> {
     value
         .as_deref()

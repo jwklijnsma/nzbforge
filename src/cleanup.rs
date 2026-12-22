@@ -1,4 +1,4 @@
-//! Retention and junk releases (port of `backend/app/cleanup.py`).
+//! Retention and junk releases.
 
 use laravel::db::{self, col};
 use laravel::time::{Timestamp, tz::TimeZone};
@@ -80,7 +80,7 @@ struct Found {
     spot_msgid: Option<String>,
 }
 
-/// The Spotnet tables exist only in a database the Python application made.
+/// False until `db:init` has made the Spotnet tables.
 async fn has_spot_tables() -> laravel::Result<bool> {
     Ok(db::table("sqlite_master")
         .filter(col("name").is_in(["spot_comments", "spot_reports"]))

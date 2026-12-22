@@ -1,4 +1,4 @@
-//! Header scanner: overview lines -> collections -> releases (port of the core of `backend/app/scanner.py`).
+//! Header scanner: overview lines -> collections -> releases.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -234,6 +234,8 @@ pub enum Verdict {
 pub struct Limits {
     pub min_completion: f64,
     pub expire_days: i64,
+    /// Unfinished posts are dropped only once the pull is this many seconds past them.
+    pub expire_behind: i64,
     /// Drop a collection this long after its newest part, complete or not. 0 = never.
     pub collection_max_days: i64,
 }
@@ -261,7 +263,7 @@ pub fn verdict(
     let enough = completion >= limits.min_completion && idle > 7200 && behind > 7200;
     if whole || enough {
         Verdict::Ready
-    } else if (idle > limits.expire_days * 86_400 && behind > 6 * 3600)
+    } else if (idle > limits.expire_days * 86_400 && behind > limits.expire_behind)
         || (limits.collection_max_days > 0 && idle > limits.collection_max_days * 86_400)
     {
         Verdict::Stale
@@ -434,6 +436,8 @@ pub struct Settings {
     pub skip_junk_ratio: f64,
     pub limits: Limits,
     pub filters: Filters,
+    /// Within one long group, releases are also made this often.
+    pub postprocess_every: std::time::Duration,
     /// Told (last article read, first and last of this pull, headers in the last step).
     pub progress: Progress,
 }
@@ -453,9 +457,11 @@ impl Default for Settings {
             limits: Limits {
                 min_completion: 0.90,
                 expire_days: 3,
+                expire_behind: 6 * 3600,
                 collection_max_days: 0,
             },
             filters: Filters::default(),
+            postprocess_every: std::time::Duration::from_secs(300),
             progress: Arc::new(|_, _, _, _| {}),
         }
     }
@@ -623,7 +629,13 @@ pub async fn pull(
         (settings.progress)(begin, begin, last, 0);
     }
 
+    let mut made = 0;
+    let mut built = std::time::Instant::now();
     while let Some(from) = next.filter(|&from| from <= last) {
+        if built.elapsed() >= settings.postprocess_every && pulled_to > 0 {
+            made += finalize(group_id, &group.name, pulled_to, settings).await?;
+            built = std::time::Instant::now();
+        }
         // One range per connection; they are saved in order, so the position only moves over saved headers.
         let ranges: Vec<(u64, u64)> = (0..pool.size() as u64)
             .map(|i| from + i * batch)
@@ -679,6 +691,6 @@ pub async fn pull(
             }
         }
     }
-    let made = finalize(group_id, &group.name, pulled_to, settings).await?;
+    made += finalize(group_id, &group.name, pulled_to, settings).await?;
     Ok((headers, made))
 }

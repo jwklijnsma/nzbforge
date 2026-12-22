@@ -1,4 +1,4 @@
-//! Read side of the `releases` table that the Python application writes.
+//! Read side of the `releases` table.
 
 use laravel::db::{self, col};
 use laravel::time::Timestamp;

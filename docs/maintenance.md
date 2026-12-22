@@ -17,9 +17,9 @@ time), like Spottarr's cleanup job:
 Run it now from the Admin API or the command line:
 
 ```bash
-python -m app.cli cleanup                    # retention, junk, tidying
-python -m app.cli reindex                    # current parser over existing releases
-python -m app.cli reindex --since 2026-11-01 --category 7000
+nzbforge cleanup                    # retention, junk, tidying
+nzbforge reindex                    # current parser over existing releases
+nzbforge reindex --since=2026-11-01 --category=7000
 ```
 
 API (admin key): `POST /web/maintenance/cleanup`, `POST /web/maintenance/reindex?since=…&category=…`,
@@ -34,7 +34,7 @@ Releases whose title changes get a fresh metadata lookup. Spots keep the categor
 ## A database that outgrew its disk
 
 1. Set `COLLECTION_MAX_DAYS=3`, `SKIP_OBFUSCATED=1` and a `RETENTION_DAYS`, and let a few maintenance rounds run
-   (or `python -m app.cli cleanup`). The space inside the file is then reused, so it stops growing.
+   (or `nzbforge cleanup`). The space inside the file is then reused, so it stops growing.
 2. To make the file itself smaller, it needs a `VACUUM`. With too little free disk, copy it compacted to another
    disk: `sqlite3 /data/nzbforge.db "VACUUM INTO '/other/disk/nzbforge.db'"` with nzbforge stopped, then put the
    copy back in place.

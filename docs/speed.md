@@ -20,7 +20,7 @@
 
 On a test server with 0.4 s latency per 10,000 headers: 18,000 headers/s before, 56,000 headers/s with 8 connections.
 Simulated pull of 300 mixed-size groups (40 ms round trip, 16 connections): 11,700 headers/s before the cross-group
-pipeline, 38,000 headers/s after. Past that the limit is CPU (parsing + saving run in one Python process), not your line.
+pipeline, 38,000 headers/s after. Past that the limit is CPU (parsing + saving run in one process), not your line.
 
 ## Searching the web interface
 
@@ -30,7 +30,7 @@ With millions of releases, the web interface stays quick because:
   release (`LIKE '%word%'`), and with a release's whole part list stored in its row that took 20-40 seconds on a big
   database. A word matches whole words and words starting with it: `matr` finds *Matrix*, `atrix` does not.
   On an existing database the index is built once in the background at start, in chunks so the scanner keeps going;
-  until it is done, search works the old way. Postgres/MariaDB keep the old search.
+  until it is done, search works the old way.
 - **Counts stop at 10,000** (shown as *10,000+*); counting every match was most of the time of each list. The total and
   the category counts in the sidebar are counted once a minute.
 - **Sorting** by size, grabs and rating uses indexes; a category holding most releases (often *Other*) is read in date

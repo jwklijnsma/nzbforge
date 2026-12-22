@@ -1,4 +1,4 @@
-//! Requests through the real routes, against the tables as the Python application creates them.
+//! Requests through the real routes.
 
 use app::releases::{imdb_id, terms};
 use laravel::Application;

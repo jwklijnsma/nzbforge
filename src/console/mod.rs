@@ -1,9 +1,10 @@
-//! The admin commands of `backend/app/cli.py`, and the header scanner.
+//! The admin commands, the header scanner and the health check.
 
 use std::time::Duration;
 
 use laravel::console::{Console, command};
 use laravel::db::{self, col, values};
+use laravel::http::client;
 
 use crate::cleanup;
 use crate::maintenance;
@@ -236,5 +237,32 @@ pub async fn scan(
             due = cleanup::next_run(&maintenance);
         }
         tokio::time::sleep(Duration::from_secs(runtime::scan_interval())).await;
+    }
+}
+
+/// Ask the running server whether it answers: the container's health check.
+#[command("health")]
+pub async fn health(console: &mut Console) -> laravel::Result<u8> {
+    let port = runtime::env("PORT").unwrap_or_else(|| "8000".into());
+    let timeout = runtime::env("HEALTH_TIMEOUT")
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(25);
+    let mut request = client::get(format!("http://127.0.0.1:{port}/healthz"))
+        .timeout(Duration::from_secs(timeout));
+    // In production the server only answers for the names it knows.
+    let configured = runtime::env("APP_URL").and_then(|url| client::reqwest::Url::parse(&url).ok());
+    if let Some(host) = configured.as_ref().and_then(|url| url.host_str()) {
+        request = request.header("Host", host);
+    }
+    match request.await {
+        Ok(response) if response.successful() => Ok(0),
+        Ok(response) => {
+            console.error(format!("unhealthy: HTTP {}", response.status().as_u16()));
+            Ok(1)
+        }
+        Err(error) => {
+            console.error(format!("unhealthy: {error}"));
+            Ok(1)
+        }
     }
 }

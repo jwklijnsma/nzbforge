@@ -13,8 +13,23 @@ use crate::cleanup::{self, Filters};
 use crate::scanner::{self, Group, Limits, Settings};
 use crate::usenet::nntp::{self, Connector, Pool};
 
+/// PROFILE=spotnet: Spotweb-like, no alt.binaries pulling and a year of spots. What is set wins.
+const SPOTNET_PROFILE: [(&str, &str); 4] = [
+    ("SPOTNET", "1"),
+    ("BINARIES", "0"),
+    ("SPOTNET_DAYS", "365"),
+    ("RETENTION_DAYS", "365"),
+];
+
 pub fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    set(name).or_else(|| {
+        let spotnet = set("PROFILE").is_some_and(|p| p.trim().eq_ignore_ascii_case("spotnet"));
+        SPOTNET_PROFILE
+            .iter()
+            .find(|(key, _)| spotnet && *key == name)
+            .map(|(_, value)| value.to_string())
+    })
 }
 
 pub fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -53,8 +68,10 @@ pub fn settings() -> Settings {
             min_completion: env_or("MIN_COMPLETION", default.limits.min_completion),
             expire_days: env_or("EXPIRE_DAYS", default.limits.expire_days),
             collection_max_days: env_or("COLLECTION_MAX_DAYS", default.limits.collection_max_days),
+            expire_behind: (env_or("EXPIRE_BEHIND_HOURS", 6.0_f64) * 3600.0) as i64,
         },
         filters: filters(),
+        postprocess_every: std::time::Duration::from_secs(env_or("POSTPROCESS_EVERY", 300)),
         progress: default.progress,
     }
 }
@@ -511,5 +528,7 @@ pub async fn import_groups(
 
 /// Apply retention and the release filters now.
 pub async fn clean() -> laravel::Result<cleanup::Removed> {
-    cleanup::run(&filters()).await
+    let removed = cleanup::run(&filters()).await?;
+    crate::schema::optimize(flag("MAINTENANCE_VACUUM", false)).await?;
+    Ok(removed)
 }
