@@ -27,7 +27,7 @@ single sign-on and the admin commands.
 ```bash
 cargo test
 APP_KEY="base64:$(openssl rand -base64 32)" APP_URL=http://192.168.1.10:8765 \
-  DB_CONNECTION=sqlite DATABASE_URL=sqlite:////data/nzbforge.db cargo run -- serve --port 8765
+  DB_CONNECTION=sqlite DATABASE_URL=sqlite:////data/nzbforge.db cargo run -- serve --host 0.0.0.0 --port 8765
 ```
 In production the port only answers requests for the host in `APP_URL` (and its subdomains), so set it to the
 address Prowlarr uses.
