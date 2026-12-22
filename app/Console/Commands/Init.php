@@ -16,6 +16,12 @@ class Init extends Command
 
     public function handle(): int
     {
+        // Laravel refuses to open a SQLite file that doesn't exist yet
+        $db = config('database.default') === 'sqlite' ? config('database.connections.sqlite.database') : '';
+        if ($db !== '' && $db !== ':memory:' && ! is_file($db)) {
+            @mkdir(dirname($db), 0700, true);
+            touch($db);
+        }
         Schema::migrate();
         SearchIndex::install();
         try {

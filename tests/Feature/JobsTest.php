@@ -31,4 +31,16 @@ class JobsTest extends TestCase
         $rel = DB::table('releases')->first();
         $this->assertSame(['Some Show', 'About', 'Drama', null], [$rel->meta_title, $rel->overview, $rel->genres, $rel->website]);
     }
+
+    public function test_init_creates_a_new_sqlite_database(): void
+    {
+        $path = config('database.connections.sqlite.database');
+        \Illuminate\Support\Facades\DB::purge();
+        foreach (['', '-wal', '-shm'] as $suffix) {
+            @unlink($path.$suffix);
+        }
+
+        $this->artisan('nzbforge:init')->assertSuccessful();
+        $this->assertFileExists($path);
+    }
 }
