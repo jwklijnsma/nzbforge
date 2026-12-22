@@ -2587,12 +2587,16 @@ dependencies = [
 name = "nzbforge"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "laravel-rust",
  "regex",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "tokio",
+ "tokio-rustls",
  "tracing",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -2980,6 +2984,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
+ "log",
  "once_cell",
  "rustls-pki-types",
  "rustls-webpki",
