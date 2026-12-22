@@ -27,7 +27,7 @@ ENV DATABASE_URL=sqlite:////data/nzbforge.db \
 COPY --from=build /app /app
 RUN rm -rf /app/tests /usr/bin/composer \
     && install -m 755 docker/python-shim.sh /usr/local/bin/python \
-    && useradd -r -u 1000 nzbforge && mkdir /data && chown nzbforge /data \
+    && useradd -r -u 1000 nzbforge && mkdir -p /data && chown nzbforge /data \
     && chown -R nzbforge storage bootstrap/cache \
     # no file capability: with every capability dropped and no-new-privileges, exec would be refused
     && (setcap -r /usr/local/bin/frankenphp || true)

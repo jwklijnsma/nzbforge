@@ -33,8 +33,10 @@ jobs:
       - name: Start and smoke test
         run: |
           set -euo pipefail
+          key=$(openssl rand -hex 16)
+          echo "KEY=$key" >> "$GITHUB_ENV"
           docker run -d --name "$NAME" --cap-drop=ALL --security-opt no-new-privileges \
-            -e ADMIN_KEY=ci-smoke-test-key-0123456789 -e NNTP_HOST=news.invalid "$IMAGE"
+            -e ADMIN_KEY="$key" -e NNTP_HOST=news.invalid "$IMAGE"
           for i in $(seq 1 30); do
             docker exec "$NAME" php /app/docker/health.php && break
             [ "$i" = 30 ] && exit 1
@@ -53,7 +55,7 @@ jobs:
       - name: Sign in and load the pages
         run: |
           set -euo pipefail
-          docker exec "$NAME" php /app/docker/smoke-ui.php ci-smoke-test-key-0123456789
+          docker exec "$NAME" php /app/docker/smoke-ui.php "$KEY"
       - name: Logs
         if: always()
         run: docker logs "$NAME" || true

@@ -18,7 +18,7 @@ class NntpTest extends TestCase
 
     public function test_plain_and_dot_stuffed_lines(): void
     {
-        [$c] = $this->connection("222 ok\r\n..dot\r\nline\r\n.\r\n");
+        [$c, $server] = $this->connection("222 ok\r\n..dot\r\nline\r\n.\r\n");
         $this->assertSame(['.dot', 'line'], $c->body('a@b'));
     }
 
@@ -26,7 +26,7 @@ class NntpTest extends TestCase
     {
         $lines = "1\ta\r\n2\tb\r\n";
         foreach (["224 ok\r\n".gzcompress($lines).".\r\n", "224 ok\r\n".gzcompress($lines)] as $reply) {
-            [$c] = $this->connection($reply);
+            [$c, $server] = $this->connection($reply);
             $this->assertSame(["1\ta", "2\tb"], $c->xover(1, 2));
         }
     }

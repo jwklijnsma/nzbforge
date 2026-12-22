@@ -24,13 +24,16 @@ class SpotnetTest extends TestCase
     {
         [$subject, $from, $msgid] = (new Rsa)->spot('Some.Movie.2024.1080p | tag');
         $this->assertNotNull(SpotParser::header($subject, $from, $msgid));
-        $this->assertNull(SpotParser::header('Forged title', $from, $msgid));
+        // key 7 spots are proven by the spotter's signature on the message id (the title isn't covered, as in Spotweb)
+        $this->assertNull(SpotParser::header($subject, $from, 'nohashcash@spot.net'));
+        $forged = preg_replace('/<([^.]+)\.[^@]+@/', '<$1.'.Rsa::prepare((new Rsa)->sign("<$msgid>")).'@', $from);
+        $this->assertNull(SpotParser::header($subject, $forged, $msgid));
 
-        $line = fn (string $s) => "1\t$s\t$from\tMon, 30 Nov 2026 12:00:00 +0000\t<$msgid>\t\t1000\t10";
+        $line = fn (string $f) => "1\t$subject\t$f\tMon, 30 Nov 2026 12:00:00 +0000\t<$msgid>\t\t1000\t10";
         $spotnet = app(Spotnet::class);
-        $this->assertSame(0, $spotnet->storeSpots([$line('Forged title')], 0));
-        $this->assertSame(1, $spotnet->storeSpots([$line($subject)], 0));
-        $this->assertSame(0, $spotnet->storeSpots([$line($subject)], 0));
+        $this->assertSame(0, $spotnet->storeSpots([$line($forged)], 0));
+        $this->assertSame(1, $spotnet->storeSpots([$line($from)], 0));
+        $this->assertSame(0, $spotnet->storeSpots([$line($from)], 0));
         $rel = DB::table('releases')->first();
         $this->assertSame(['Some.Movie.2024.1080p', 'tag', 2040], [$rel->name, $rel->spot_tag, (int) $rel->category]);
     }
