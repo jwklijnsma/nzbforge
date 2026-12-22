@@ -64,7 +64,10 @@ fn header(line: &str, msgid: &str) -> Option<parse::Spot> {
 #[test]
 fn signatures_and_hashes() {
     let f = fixtures();
-    let (key, other) = (text(&f["spotter_public_modulus"]), text(&f["other_public_modulus"]));
+    let (key, other) = (
+        text(&f["spotter_public_modulus"]),
+        text(&f["other_public_modulus"]),
+    );
     let signature = text(&f["signature"]["signature"]);
     assert!(parse::rsa_verify(b"hello", signature, key, "AQAB"));
     assert!(!parse::rsa_verify(b"hellO", signature, key, "AQAB"));
@@ -110,7 +113,10 @@ fn spot_headers_are_verified() {
         ("GRP", "Spotter")
     );
     assert_eq!((spot.category, spot.size), (0, 1_234_567));
-    assert_eq!(spot.spotter_id, parse::spotter_id(text(&f["spotter_public_modulus"])));
+    assert_eq!(
+        spot.spotter_id,
+        parse::spotter_id(text(&f["spotter_public_modulus"]))
+    );
     // No hashcash, or signed for another message id: refused.
     assert!(header(line, "nohashcash@spot.net").is_none());
     assert!(header(line, text(&f["serie"]["id"])).is_none());
@@ -178,7 +184,10 @@ fn full_spot_and_nzb() {
         &lines(&comment["body"]),
     );
     assert_eq!(poster, "Lezer");
-    assert_eq!(spotter, Some(parse::spotter_id(text(&f["spotter_public_modulus"]))));
+    assert_eq!(
+        spotter,
+        Some(parse::spotter_id(text(&f["spotter_public_modulus"])))
+    );
     assert_eq!(
         parse::comment_ref("abc.8.1.2.x@spot.net")
             .map(|c| c.0)

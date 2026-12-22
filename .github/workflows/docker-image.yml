@@ -22,7 +22,8 @@ env:
 
 jobs:
   build:
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","projects"]') }}
+    # GitHub-hosted: compiling Rust for two processors needs more disk than the self-hosted runner has free.
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     # id-token and attestations: keyless signing and build provenance (only used on pushes, never on pull requests)
     permissions:
