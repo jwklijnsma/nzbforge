@@ -8,7 +8,7 @@ RUN npm run build
 
 # ---- server ----
 # Built on the machine's own processor and cross-compiled, because compiling Rust under emulation takes hours.
-FROM --platform=$BUILDPLATFORM rust:1-slim-trixie AS build
+FROM --platform=$BUILDPLATFORM rust:1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS build
 ARG TARGETARCH
 ARG BUILDARCH
 RUN set -eu; \
@@ -35,7 +35,7 @@ RUN set -eu; \
     cp "target/$target/release/nzbforge" /nzbforge
 
 # ---- image ----
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 ENV APP_ENV=production \
     APP_DEBUG=false \
     APP_BASE_PATH=/app \
