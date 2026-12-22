@@ -1,6 +1,6 @@
 # Command line
 
-Run inside the container with `podman exec nzbforge python -m app.cli ...`, or from `backend/` on a manual install.
+Run inside the container with `podman exec nzbforge php artisan nzbforge:<command>`, or `php artisan ...` in a source checkout.
 
 | Command | What it does |
 |---|---|
@@ -11,4 +11,4 @@ Run inside the container with `podman exec nzbforge python -m app.cli ...`, or f
 | `list` | Show groups and users (API keys are not shown). |
 | `cleanup` | Retention, junk releases and database tidying now (see [Maintenance](maintenance.md)). |
 | `reindex [--since DATE] [--category N]` | Run the current parser over existing releases. |
-| `python -m app.scanner` | Run the scanner on its own (use `SCANNER=0` for uvicorn then). |
+| `scan [--once]` | Run the scanner on its own (use `SCANNER=0` in the container that serves the web page). |

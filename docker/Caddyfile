@@ -1,0 +1,13 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+	frankenphp
+}
+
+# No access log: Newznab requests carry the API key in the URL
+:8000 {
+	root * /app/public
+	encode zstd gzip
+	php_server
+}

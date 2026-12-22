@@ -1,6 +1,6 @@
 # Configuration
 
-All settings are environment variables. Put them in `backend/.env` (manual install) or in the env file the Podman
+All settings are environment variables. Put them in `.env` (source checkout) or in the env file the Podman
 unit reads (`~/.config/nzbforge/nzbforge.env` rootless, `/etc/nzbforge/nzbforge.env` rootful), one `KEY=value` per line.
 In the Podman env file, don't put quotes or comments after a value. After a change, restart nzbforge
 (`systemctl --user restart nzbforge`, or without `--user` for rootful).
@@ -9,7 +9,7 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | Option | Default | What it does |
 |---|---|---|
 | `DATABASE_URL` | `sqlite:///./nzbforge.db` (container: `sqlite:////data/nzbforge.db`) | Database. SQLite, Postgres or MariaDB, see [Database](database.md). |
-| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `python -m app.cli rotate-key NAME`. |
+| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `php artisan nzbforge:rotate-key NAME`. |
 | `SCANNER` | `auto` | Header scanner inside the web process. `auto`: on when `NNTP_HOST` is set. `1`: always on. `0`: off (pulling by hand from the Admin tab still works). |
 
 ## Usenet server
@@ -51,12 +51,10 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `CINEMETA` | `1` | Free, keyless metadata from Cinemeta (Stremio's public IMDb-based catalogue): IMDb id, poster, plot, genres, IMDb rating. Used for **movies** (or after TMDB when a key is set) and for **shows TVmaze doesn't know**. `0` = off. |
 | `CINEMETA_URL` | `https://v3-cinemeta.strem.io` | Cinemeta address, e.g. for a self-hosted copy. |
 | `ENRICH_PER_PASS` | `1000` | Releases looked up per processing round. |
-| `ENRICH_WORKERS` | `8` | Parallel lookups. Each site's rate limit is respected anyway (TVmaze 2/s, TMDB 20/s, Cinemeta 5/s). |
 
 ## Security
 | Option | Default | What it does |
 |---|---|---|
-| `API_DOCS` | `0` | `1` serves the interactive API docs (`/docs`, `/redoc`, `/openapi.json`). They list every route without an API key, so they are off by default; the page needs a CDN, which the UI's content security policy does not allow, so use it on a development copy. |
 | `NZB_MAX_SEGMENTS` | `1000000` | Most segments one generated NZB may hold (about 100 MB of XML). A release with more is refused with an error. |
 | `NNTP_MAX_RESPONSE_MB` | `512` | See [Usenet server](#usenet-server). |
 
@@ -80,12 +78,11 @@ scopes `openid profile email`, plus a `groups` claim if you use the group option
 (In the env file the names carry the `NZBFORGE_` prefix, e.g. `NZBFORGE_OIDC_ISSUER`. The app refuses to start
 SSO when the issuer is set but one of the required values is missing.)
 
-- After the login the UI fetches the user's own API key (`/web/sso-key`), so search, the Admin tab and the NZB links work as before.
-  API keys keep working for Prowlarr, Sonarr, Radarr and scripts.
+- After the login search, the Admin tab and the NZB links work as before. API keys keep working for Prowlarr, Sonarr, Radarr and scripts.
 - While SSO is on, the web login page shows only the single sign-on button: the API-key box is hidden. The server still accepts keys on `/api` and `X-Api-Key` (limit them with `API_ALLOWED_IPS`).
 - A user is created on the first login under their `preferred_username`. Signing out also ends the provider session.
 - The login is the authorization code flow with PKCE, `state` and `nonce`; issuer, audience, expiry and nonce of the ID token are checked.
-- Sessions live in memory: after a restart users log in again (one click while the provider session lasts).
+- Sessions are files inside the container: after it is recreated users log in again (one click while the provider session lasts).
 - **Account linking:** an SSO user is matched to a local user by name. A provider account called `admin` would get the local
   admin's API key. Use a provider where user names cannot be chosen or changed, keep `admin` reserved there, and set
   `OIDC_ALLOWED_GROUPS`. See finding O-02 in the [security review](security-review.md).
@@ -144,13 +141,13 @@ Shows a **Send** button in the spot list and spot view.
 | `DOWNLOADER_PRIORITY` | `normal` | Priority of NZBs sent with **Send**: `low`, `normal`, `high`, `veryhigh` or `force` (starts at once, even when the queue is paused). |
 
 ## Web server
-These are uvicorn options, on the command line rather than in the env file (the container already uses them):
+The container serves the API and UI on port 8000 with FrankenPHP; in the Podman unit change `PublishPort=8000:8000`.
 
-| Option | What it does |
-|---|---|
-| `--host 0.0.0.0 --port 8000` | Where the API and UI listen. In the Podman unit change `PublishPort=8000:8000` instead. |
-| `--proxy-headers` | Behind a reverse proxy: use the `X-Forwarded-*` headers so NZB links in the API get the right host and scheme. |
-| `--workers` | Keep at 1 (the default): every worker would start its own scanner. |
+| Option | Default | What it does |
+|---|---|---|
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Reverse proxy addresses (comma-separated, or `*`) whose `X-Forwarded-*` headers are used, so NZB links get the right host and scheme. |
+| `APP_KEY` | generated | Encrypts session cookies. The container generates one on first start and keeps it in `/data/app.key`. |
+| `NZBFORGE_STATE_DIR` | next to the database | Small files the web server and the scanner use to share status. |
 
 ## Example
 ```ini

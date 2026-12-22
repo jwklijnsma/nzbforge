@@ -9,7 +9,7 @@ git clone https://github.com/jwklijnsma/nzbforge && cd nzbforge/deploy/podman
 $EDITOR ~/.config/nzbforge/nzbforge.env      # NNTP_* and more, see Configuration (ADMIN_KEY is generated)
 systemctl --user start nzbforge
 loginctl enable-linger $USER     # start at boot / keep running after logout
-podman exec nzbforge python -m app.cli add-group alt.binaries.example
+podman exec nzbforge php artisan nzbforge:add-group alt.binaries.example
 journalctl --user -u nzbforge -f
 ```
 The units carry `AutoUpdate=registry`, so `systemctl --user enable --now podman-auto-update.timer` keeps them on the latest release.

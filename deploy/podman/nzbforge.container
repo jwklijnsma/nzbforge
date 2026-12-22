@@ -1,4 +1,4 @@
-# nzbforge: Newznab API (/api) + React UI on port 8000 + Usenet header scanner, in one process
+# nzbforge: Newznab API (/api) + web UI on port 8000 + Usenet header scanner, in one process
 [Unit]
 Description=nzbforge (API + UI + scanner)
 Wants=network-online.target
@@ -12,9 +12,8 @@ Network=nzbforge.network
 Volume=nzbforge-data.volume:/data:Z
 EnvironmentFile=%h/.config/nzbforge/nzbforge.env
 PublishPort=8000:8000
-# No quotes: Quadlet mangled the old python -c "..." command (sh: Unterminated quoted string), so the check
-# always failed and HealthOnFailure=kill restarted a healthy container.
-HealthCmd=python -m app.health
+# No quotes: Quadlet mangles quoted commands
+HealthCmd=php /app/docker/health.php
 HealthInterval=60s
 HealthRetries=10
 HealthStartPeriod=120s

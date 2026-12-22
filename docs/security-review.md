@@ -1,5 +1,8 @@
 # Security review
 
+> This review was done on the earlier Python version. The app has since been rewritten in Laravel; file and function
+> names below refer to the old code.
+
 Result of a security review of nzbforge, done from the written plan in `PLAN.md` (Phase 0, the inventory, plus
 fixes for the issues it verified). It states what was looked at, what was found, what changed, and what is
 left. It is **not** a claim that nzbforge is secure or fully audited.

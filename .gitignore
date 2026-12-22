@@ -1,8 +1,10 @@
+vendor/
 site/
+.cache/
+.phpunit.cache/
+.env
+*.db
+*.db-wal
+*.db-shm
 __pycache__/
 *.pyc
-*.db
-frontend/node_modules/
-frontend/dist/
-.env
-.cache/

@@ -11,41 +11,52 @@ permissions:
   contents: read
 
 jobs:
-  backend:
+  # Everything runs in the image the app ships in, so the runner needs Docker and no PHP
+  phpunit:
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","projects"]') }}
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            requirements-dev.txt
-      # "python -m": on the self-hosted runner a bare pip/pytest can be another Python's (from
-      # /opt/hostedtoolcache) than the one setup-python just put first, so pytest was "not found".
-      - name: Install dependencies
-        run: python -m pip install -r requirements-dev.txt
       - name: Run tests
-        run: python -m pytest -v
+        run: docker build --progress=plain --target test .
 
-  frontend:
+  container:
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","projects"]') }}
     timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: frontend
+    env:
+      IMAGE: nzbforge:ci-${{ github.run_id }}-${{ github.run_attempt }}
+      NAME: nzbforge-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-      - run: npm run build
+      - run: docker build --target runtime -t "$IMAGE" .
+      # Started the way the Quadlet unit runs it: no capabilities, no new privileges
+      - name: Start and smoke test
+        run: |
+          set -euo pipefail
+          docker run -d --name "$NAME" --cap-drop=ALL --security-opt no-new-privileges \
+            -e ADMIN_KEY=ci-smoke-test-key-0123456789 -e NNTP_HOST=news.invalid "$IMAGE"
+          for i in $(seq 1 30); do
+            docker exec "$NAME" php /app/docker/health.php && break
+            [ "$i" = 30 ] && exit 1
+            sleep 2
+          done
+          get() { docker exec "$NAME" php -r 'echo file_get_contents("http://127.0.0.1:8000".$argv[1]);' "$1"; }
+          get '/api?t=caps' | grep -q '<caps>'
+          get '/login' | grep -q 'API key'
+          asset=$(get '/login' | grep -o '/app.css' | head -n1)
+          get "$asset" | grep -q '.topbar'
+          docker exec "$NAME" python -m app.health
+          docker exec "$NAME" python -m app.cli add-group alt.binaries.test
+          docker exec "$NAME" python -m app.cli list | grep -q 'alt.binaries.test'
+          sleep 15
+          docker exec "$NAME" php /app/docker/health.php
+      - name: Sign in and load the pages
+        run: |
+          set -euo pipefail
+          docker exec "$NAME" php /app/docker/smoke-ui.php ci-smoke-test-key-0123456789
+      - name: Logs
+        if: always()
+        run: docker logs "$NAME" || true
+      - name: Clean up
+        if: always()
+        run: docker rm -f -v "$NAME"; docker image rm "$IMAGE" || true

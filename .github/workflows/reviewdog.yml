@@ -46,13 +46,6 @@ jobs:
           reviewdog -name=shellcheck -f=checkstyle \
             -reporter="$RD_REPORTER" -filter-mode="$RD_FILTER" -level=warning < /tmp/shellcheck.xml
 
-      - name: ruff
-        run: |
-          pipx install ruff==0.17.7
-          ruff check --output-format=rdjson --exit-zero . > /tmp/ruff.json
-          reviewdog -name=ruff -f=rdjson \
-            -reporter="$RD_REPORTER" -filter-mode="$RD_FILTER" -level=warning < /tmp/ruff.json
-
       - name: hadolint
         run: |
           curl -sSfL -o /tmp/hadolint https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-Linux-x86_64

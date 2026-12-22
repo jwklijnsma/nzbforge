@@ -1,25 +1,39 @@
-# ---- frontend ----
-FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS ui
-WORKDIR /src/frontend
-COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
-COPY frontend/ ./
-RUN npm run build
+# nzbforge: Laravel on FrankenPHP, with the header scanner and scheduler in the same container
+FROM composer:2 AS composer
 
-# ---- backend ----
-FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-    DATABASE_URL=sqlite:////data/nzbforge.db
+FROM dunglas/frankenphp:1-php8.4 AS base
+RUN install-php-extensions gmp opcache pcntl pdo_mysql pdo_pgsql pdo_sqlite zip \
+    && apt-get update && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=composer /usr/bin/composer /usr/bin/composer
+COPY docker/php.ini /usr/local/etc/php/conf.d/zz-nzbforge.ini
 WORKDIR /app
-COPY backend/requirements.txt backend/requirements.txt
-RUN pip install --no-cache-dir -r backend/requirements.txt
-COPY backend/ backend/
-COPY --from=ui /src/frontend/dist frontend/dist
-RUN useradd -r -u 1000 nzbforge && mkdir /data && chown nzbforge /data
+
+# ---- dependencies and code ----
+FROM base AS build
+COPY composer.json composer.loc[k] ./
+RUN composer install --no-dev --no-scripts --no-autoloader --no-interaction
+COPY . .
+RUN composer dump-autoload --no-dev --optimize
+
+# ---- tests: docker build --target test . ----
+FROM build AS test
+RUN composer install --no-interaction && vendor/bin/phpunit
+
+# ---- runtime ----
+FROM base AS runtime
+ENV DATABASE_URL=sqlite:////data/nzbforge.db \
+    XDG_CONFIG_HOME=/tmp/caddy/config XDG_DATA_HOME=/tmp/caddy/data
+COPY --from=build /app /app
+RUN rm -rf /app/tests /usr/bin/composer \
+    && install -m 755 docker/python-shim.sh /usr/local/bin/python \
+    && useradd -r -u 1000 nzbforge && mkdir /data && chown nzbforge /data \
+    && chown -R nzbforge storage bootstrap/cache \
+    # no file capability: with every capability dropped and no-new-privileges, exec would be refused
+    && (setcap -r /usr/local/bin/frankenphp || true)
 USER nzbforge
 VOLUME /data
-WORKDIR /app/backend
 EXPOSE 8000
-# API + UI + header scanner (background thread, see SCANNER in .env.example)
-HEALTHCHECK --interval=60s --timeout=30s --start-period=120s --retries=5 CMD ["python", "-m", "app.health"]
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+HEALTHCHECK --interval=60s --timeout=30s --start-period=120s --retries=5 CMD ["php", "/app/docker/health.php"]
+ENTRYPOINT ["tini", "--", "/app/docker/entrypoint.sh"]
+CMD ["serve"]

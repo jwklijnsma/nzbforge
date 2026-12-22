@@ -1,15 +1,15 @@
 # Database
-
 SQLite works out of the box (WAL mode, so the UI stays fast while the scanner writes). Keep the SQLite file on a
 **local disk**, not on NFS/SMB: SQLite's locking doesn't work reliably over network shares. For large indexes
-(hundreds of active groups, millions of headers) use Postgres or MariaDB.
+(hundreds of active groups, millions of headers) use Postgres or MariaDB; the container image includes both drivers.
 
-**Postgres**: `pip install "psycopg[binary]"`, then
+`DATABASE_URL` keeps the form of the earlier Python version, so an existing setting keeps working.
+
+**Postgres**:
 ```
-DATABASE_URL=postgresql+psycopg://nzbforge:password@db-host/nzbforge
+DATABASE_URL=postgresql://nzbforge:password@db-host/nzbforge
 ```
-**MariaDB**: `pip install pymysql`, create the database and user (MySQL 8 is not supported yet: it lacks
-`CREATE INDEX IF NOT EXISTS`, which the start-up migration uses):
+**MariaDB**: create the database and user (only MariaDB is supported, not MySQL 8):
 ```sql
 CREATE DATABASE nzbforge CHARACTER SET utf8mb4;
 CREATE USER 'nzbforge'@'%' IDENTIFIED BY 'password';
@@ -17,7 +17,7 @@ GRANT ALL PRIVILEGES ON nzbforge.* TO 'nzbforge'@'%';
 ```
 then
 ```
-DATABASE_URL=mysql+pymysql://nzbforge:password@db-host/nzbforge
+DATABASE_URL=mysql://nzbforge:password@db-host/nzbforge
 ```
-Tables and new columns are created automatically on start. The container image only includes the SQLite driver;
-for Postgres or MariaDB in the container, build your own image with the extra driver added to `backend/requirements.txt`.
+Tables and new columns are created automatically on start.
+

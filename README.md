@@ -1,21 +1,41 @@
 # nzbforge
 
-A small Newznab-compatible Usenet indexer: Python (FastAPI + SQLAlchemy) backend, React (Vite) front end.
+A small Newznab-compatible Usenet indexer built with Laravel and Livewire.
 Prowlarr / Sonarr / Radarr talk to `/api` (caps, search, tvsearch, movie, get, details) like any Newznab indexer.
 
 ## Run it
+The app is a [Laravel](https://laravel.com) application and ships as one container image (FrankenPHP). The easiest way
+is the Podman unit below or plain Docker:
 ```bash
-cd backend
-python -m venv .venv && source .venv/bin/activate       # Python 3.10+
-pip install -r requirements.txt
-cp .env.example .env && set -a && source .env && set +a
+docker run -d --name nzbforge -p 8000:8000 -v nzbforge-data:/data \
+  -e NNTP_HOST=news.example.com -e NNTP_USER=me -e NNTP_PASS=secret ghcr.io/jwklijnsma/nzbforge:latest
+docker logs nzbforge                  # the first start prints the admin API key (unless you set ADMIN_KEY)
+docker exec nzbforge php artisan nzbforge:add-group alt.binaries.example   # groups your provider carries
+```
+From source (PHP 8.3+ with `gmp`, `mbstring`, `pdo_sqlite` and `zlib`, and Composer):
+```bash
+composer install --no-dev
+export DATABASE_URL=sqlite:///$PWD/nzbforge.db APP_KEY=base64:$(openssl rand -base64 32) NNTP_HOST=news.example.com
+php artisan nzbforge:init             # creates the tables and the admin user
+php artisan nzbforge:scan &           # header scanner
+php artisan nzbforge:enrich --loop &  # metadata lookups
+php artisan schedule:work &           # daily maintenance
+php artisan serve --host 0.0.0.0 --port 8000   # for trying it out; use FrankenPHP or php-fpm for real use
+```
 
-python -m app.cli add-group alt.binaries.example         # groups your provider carries
-uvicorn app.main:app --host 0.0.0.0 --port 8000          # API + UI + header scanner (first start prints/creates the admin key)
-
-cd ../frontend && npm install && npm run build           # UI is then served by uvicorn at :8000
 # or `npm run dev` for hot reload on :5173 (proxies to :8000)
 ```
+
+## Upgrading from the Python version
+The Laravel version uses the same `/data` volume, database, environment variables, port, Newznab API and JSON API.
+
+- Tables are upgraded in place on the first start. Make a copy of the database before upgrading.
+- `python -m app.health` and `python -m app.cli ...` still work inside the image (they call `artisan`), so existing
+  Podman units and scripts keep running. New units use `php /app/docker/health.php` and `php artisan nzbforge:<command>`.
+- Manual (non-container) installs need PHP instead of Python, see above.
+- Removed: `ENRICH_WORKERS` (lookups now run one after another in their own process), `API_DOCS` (no generated
+  OpenAPI pages) and `/web/sso-key` (only the old web page used it).
+- Everyone signs in to the web page again. Dates on the web page are shown in the server's `TZ`, not the browser's.
 
 ## Run with Podman + systemd (Quadlet)
 Units for Podman 4.4+ are in [`deploy/podman`](deploy/podman): one `nzbforge` container (API + UI on :8000 and the
@@ -27,7 +47,7 @@ git clone https://github.com/jwklijnsma/nzbforge && cd nzbforge/deploy/podman
 $EDITOR ~/.config/nzbforge/nzbforge.env      # NNTP_* and more, see Configuration (ADMIN_KEY is generated)
 systemctl --user start nzbforge
 loginctl enable-linger $USER     # start at boot / keep running after logout
-podman exec nzbforge python -m app.cli add-group alt.binaries.example
+podman exec nzbforge php artisan nzbforge:add-group alt.binaries.example
 journalctl --user -u nzbforge -f
 ```
 The units carry `AutoUpdate=registry`, so `systemctl --user enable --now podman-auto-update.timer` keeps them on the latest release.
@@ -39,7 +59,7 @@ period). While troubleshooting you can turn that off with `HealthOnFailure=none`
 thread to the log (`podman logs nzbforge`), which shows where it is stuck.
 
 ## Configuration
-All settings are environment variables. Put them in `backend/.env` (manual install) or in the env file the Podman
+All settings are environment variables. Put them in `.env` (source checkout) or in the env file the Podman
 unit reads (`~/.config/nzbforge/nzbforge.env` rootless, `/etc/nzbforge/nzbforge.env` rootful), one `KEY=value` per line.
 In the Podman env file, don't put quotes or comments after a value. After a change, restart nzbforge
 (`systemctl --user restart nzbforge`, or without `--user` for rootful).
@@ -48,7 +68,7 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | Option | Default | What it does |
 |---|---|---|
 | `DATABASE_URL` | `sqlite:///./nzbforge.db` (container: `sqlite:////data/nzbforge.db`) | Database. SQLite, Postgres or MariaDB, see [Database](#database). |
-| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `python -m app.cli rotate-key NAME`. |
+| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `php artisan nzbforge:rotate-key NAME`. |
 | `SCANNER` | `auto` | Header scanner inside the web process. `auto`: on when `NNTP_HOST` is set. `1`: always on. `0`: off (pulling by hand from the Admin tab still works). |
 
 ### Usenet server
@@ -90,12 +110,10 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `CINEMETA` | `1` | Free, keyless metadata from Cinemeta (Stremio's public IMDb-based catalogue): IMDb id, poster, plot, genres, IMDb rating. Used for **movies** (or after TMDB when a key is set) and for **shows TVmaze doesn't know**. `0` = off. |
 | `CINEMETA_URL` | `https://v3-cinemeta.strem.io` | Cinemeta address, e.g. for a self-hosted copy. |
 | `ENRICH_PER_PASS` | `1000` | Releases looked up per processing round. |
-| `ENRICH_WORKERS` | `8` | Parallel lookups. Each site's rate limit is respected anyway (TVmaze 2/s, TMDB 20/s, Cinemeta 5/s). |
 
 ### Security
 | Option | Default | What it does |
 |---|---|---|
-| `API_DOCS` | `0` | `1` serves the interactive API docs (`/docs`, `/redoc`, `/openapi.json`); off by default because they list every route without a key. |
 | `NZB_MAX_SEGMENTS` | `1000000` | Most segments one generated NZB may hold; a bigger release is refused. |
 
 See [docs/security-review.md](docs/security-review.md) for the threat model and limits.
@@ -128,13 +146,13 @@ Shows a **Send** button in the spot list and spot view.
 | `DOWNLOADER_PRIORITY` | `normal` | Priority of NZBs sent with **Send**: `low`, `normal`, `high`, `veryhigh` or `force` (starts at once, even when the queue is paused). |
 
 ### Web server
-These are uvicorn options, on the command line rather than in the env file (the container already uses them):
+The container serves the API and UI on port 8000 with FrankenPHP; in the Podman unit change `PublishPort=8000:8000`.
 
-| Option | What it does |
-|---|---|
-| `--host 0.0.0.0 --port 8000` | Where the API and UI listen. In the Podman unit change `PublishPort=8000:8000` instead. |
-| `--proxy-headers` | Behind a reverse proxy: use the `X-Forwarded-*` headers so NZB links in the API get the right host and scheme. |
-| `--workers` | Keep at 1 (the default): every worker would start its own scanner. |
+| Option | Default | What it does |
+|---|---|---|
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Reverse proxy addresses (comma-separated, or `*`) whose `X-Forwarded-*` headers are used, so NZB links get the right host and scheme. |
+| `APP_KEY` | generated | Encrypts session cookies. The container generates one on first start and keeps it in `/data/app.key`. |
+| `NZBFORGE_STATE_DIR` | next to the database | Small files the web server and the scanner use to share status. |
 
 ### Example
 ```ini
@@ -171,18 +189,17 @@ scopes `openid profile email`, plus a `groups` claim if you use the group option
 (In the env file the names carry the `NZBFORGE_` prefix, e.g. `NZBFORGE_OIDC_ISSUER`. The app refuses to start
 SSO when the issuer is set but one of the required values is missing.)
 
-- After the login the UI fetches the user's own API key (`/web/sso-key`), so search, the Admin tab and the NZB links work as before.
-  API keys keep working for Prowlarr, Sonarr, Radarr and scripts.
+- After the login search, the Admin tab and the NZB links work as before. API keys keep working for Prowlarr, Sonarr, Radarr and scripts.
 - While SSO is on, the web login page shows only the single sign-on button (no API-key box). Limit where keys work with `API_ALLOWED_IPS`, see [Configuration](docs/configuration.md#api-key-ip-allowlist).
 - A user is created on the first login under their `preferred_username`. Signing out also ends the provider session.
 - The login is the authorization code flow with PKCE, `state` and `nonce`; issuer, audience, expiry and nonce of the ID token are checked.
-- Sessions live in memory: after a restart users log in again (one click while the provider session lasts).
+- Sessions are files inside the container: after it is recreated users log in again (one click while the provider session lasts).
 - **Account linking:** an SSO user is matched to a local user by name. A provider account called `admin` would get the local
   admin's API key. Use a provider where user names cannot be chosen or changed, keep `admin` reserved there, and set
   `OIDC_ALLOWED_GROUPS`. See finding O-02 in the [security review](docs/security-review.md).
 
 ## Command line
-Run inside the container with `podman exec nzbforge python -m app.cli ...`, or from `backend/` on a manual install.
+Run inside the container with `podman exec nzbforge php artisan nzbforge:<command>`, or `php artisan ...` in a source checkout.
 
 | Command | What it does |
 |---|---|
@@ -191,19 +208,20 @@ Run inside the container with `podman exec nzbforge python -m app.cli ...`, or f
 | `create-user NAME [--admin]` | Create a user with its own API key (e.g. one per Sonarr/Radarr). |
 | `rotate-key NAME` | Give a user a new API key (printed once); the old key stops working at once. Use it when a key leaked, or to see a key again: keys are not shown by `list`. |
 | `list` | Show groups and users (API keys are not shown). |
-| `python -m app.scanner` | Run the scanner on its own (use `SCANNER=0` for uvicorn then). |
+| `scan [--once]` | Run the scanner on its own (use `SCANNER=0` in the container that serves the web page). |
 
 ## Database
 SQLite works out of the box (WAL mode, so the UI stays fast while the scanner writes). Keep the SQLite file on a
 **local disk**, not on NFS/SMB: SQLite's locking doesn't work reliably over network shares. For large indexes
-(hundreds of active groups, millions of headers) use Postgres or MariaDB.
+(hundreds of active groups, millions of headers) use Postgres or MariaDB; the container image includes both drivers.
 
-**Postgres**: `pip install "psycopg[binary]"`, then
+`DATABASE_URL` keeps the form of the earlier Python version, so an existing setting keeps working.
+
+**Postgres**:
 ```
-DATABASE_URL=postgresql+psycopg://nzbforge:password@db-host/nzbforge
+DATABASE_URL=postgresql://nzbforge:password@db-host/nzbforge
 ```
-**MariaDB**: `pip install pymysql`, create the database and user (MySQL 8 is not supported yet: it lacks
-`CREATE INDEX IF NOT EXISTS`, which the start-up migration uses):
+**MariaDB**: create the database and user (only MariaDB is supported, not MySQL 8):
 ```sql
 CREATE DATABASE nzbforge CHARACTER SET utf8mb4;
 CREATE USER 'nzbforge'@'%' IDENTIFIED BY 'password';
@@ -211,26 +229,25 @@ GRANT ALL PRIVILEGES ON nzbforge.* TO 'nzbforge'@'%';
 ```
 then
 ```
-DATABASE_URL=mysql+pymysql://nzbforge:password@db-host/nzbforge
+DATABASE_URL=mysql://nzbforge:password@db-host/nzbforge
 ```
-Tables and new columns are created automatically on start. The container image only includes the SQLite driver;
-for Postgres or MariaDB in the container, build your own image with the extra driver added to `backend/requirements.txt`.
+Tables and new columns are created automatically on start.
 
 ## Add to Prowlarr
-Indexers > Add > **Generic Newznab**. URL `http://<host>:8000`, API path `/api`, API key of the user you made for it (`python -m app.cli create-user prowlarr`).
+Indexers > Add > **Generic Newznab**. URL `http://<host>:8000`, API path `/api`, API key of the user you made for it (`php artisan nzbforge:create-user prowlarr`).
 Categories: 1000 Console, 2000 Movies (2030 SD, 2040 HD, 2045 UHD), 3000 Audio (3010 MP3, 3030 Audiobook, 3040 Lossless),
 4000 PC (4030 Mac, 4050 Games), 5000 TV (5030 SD, 5040 HD, 5045 UHD), 6000 XXX, 7000 Other (7020 Ebook).
-Use `python -m app.cli create-user NAME` for more keys.
-Behind a reverse proxy run uvicorn with `--proxy-headers` so NZB links get the right host.
+Use `php artisan nzbforge:create-user NAME` for more keys.
+Behind a reverse proxy set `FORWARDED_ALLOW_IPS` to the proxy's address so NZB links get the right host.
 
 ## How it works
-The scanner runs as a background thread inside the uvicorn process (one process, one container). It starts
-automatically when `NNTP_HOST` is set; `SCANNER=0` turns it off, `SCANNER=1` forces it on. Keep uvicorn at one
-worker (the default), or each worker starts its own scanner. To run it separately anyway: `SCANNER=0` for uvicorn
-plus `python -m app.scanner`.
+One container, a few processes: the FrankenPHP web server, the header scanner (`artisan nzbforge:scan`), metadata
+lookups (`nzbforge:enrich --loop`) and the scheduler for daily maintenance (`schedule:work`). The scanner starts
+automatically when `NNTP_HOST` is set; `SCANNER=0` turns it off, `SCANNER=1` forces it on. Only one scan pass runs
+at a time. A background process that dies is restarted.
 
-1. `scanner.py` pulls XOVER headers from your Usenet provider, parses `"file.ext" yEnc (n/N)` subjects and groups them per poster + base name into collections.
-2. When a collection is complete (or >= MIN_COMPLETION and idle 2h) it becomes a `Release`, classified into Newznab categories with season/episode parsed from the name.
+1. The scanner pulls XOVER headers from your Usenet provider, parses `"file.ext" yEnc (n/N)` subjects and groups them per poster + base name into collections.
+2. When a collection is complete (or >= MIN_COMPLETION and idle 2h) it becomes a release, classified into Newznab categories with season/episode parsed from the name.
 3. `/api?t=get` builds the NZB on the fly from the stored message-ids.
 
 ## Speed
@@ -243,18 +260,18 @@ plus `python -m app.scanner`.
   based ones, among others) send headers zlib-compressed, usually 5-10x less data. Others are detected and read as plain text.
 - **SQLite in WAL mode**: the scanner writes while the web UI keeps reading, and commits are much cheaper.
 - **Releases during long pulls**: every `POSTPROCESS_EVERY` seconds (default 300), so new spots show up without
-  waiting for the last group. NFOs are fetched in parallel. Metadata lookups run on a separate thread and never
+  waiting for the last group. NFOs are fetched in parallel. Metadata lookups run in a separate process and never
   stop the pull (before, a pull stood still for minutes while TVmaze's 2 requests/s limit was waited out, and the
   provider dropped the idle connections in the meantime).
 - **Bulk inserts**: new collections (nearly every post in obfuscated groups) are written with one bulk `INSERT` per batch.
 - **Self-healing connections**: idle connections are checked before reuse and dead ones replaced; slow header ranges
   are split instead of failing the group.
 - **Metadata**: titles that already have metadata (earlier episodes) are copied without a web lookup, lookups are cached
-  for 12 hours, and run in parallel (`ENRICH_WORKERS`) within TVmaze's and TMDB's rate limits.
+  for 12 hours, and run within TVmaze's and TMDB's rate limits.
 
-On a test server with 0.4 s latency per 10,000 headers: 18,000 headers/s before, 56,000 headers/s with 8 connections.
+With the earlier Python version, on a test server with 0.4 s latency per 10,000 headers: 18,000 headers/s before, 56,000 headers/s with 8 connections.
 Simulated pull of 300 mixed-size groups (40 ms round trip, 16 connections): 11,700 headers/s before the cross-group
-pipeline, 38,000 headers/s after. Past that the limit is CPU (parsing + saving run in one Python process), not your line.
+pipeline, 38,000 headers/s after. Past that the limit is CPU (parsing + saving run in one PHP process), not your line.
 
 ## Pulling groups (Admin tab)
 ![Pull progress](docs/img/pulling.png)
