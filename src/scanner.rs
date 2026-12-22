@@ -90,7 +90,7 @@ pub(crate) fn stored(when: i64) -> String {
     time.strftime("%Y-%m-%d %H:%M:%S.000000").to_string()
 }
 
-fn unix(time: DateTime) -> laravel::Result<i64> {
+pub(crate) fn unix(time: DateTime) -> laravel::Result<i64> {
     Ok(time.in_tz("UTC")?.timestamp().as_second())
 }
 

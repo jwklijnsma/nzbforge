@@ -15,7 +15,7 @@ use crate::downloader::Downloader;
 use crate::releases::{self, Search};
 use crate::runtime::{self, Import, Jobs};
 use crate::usenet::nzb;
-use crate::{maintenance, netacl, newznab, scanner};
+use crate::{maintenance, netacl, newznab, scanner, spotnet};
 
 /// An error as the web page reads it: a status and `{"detail": "..."}`.
 pub struct Fail(StatusCode, String);
@@ -364,7 +364,17 @@ pub async fn send(
     request: Request,
 ) -> Reply {
     user(&config, &request).await?;
-    let r = release(&guid).await?;
+    let mut r = release(&guid).await?;
+    if r.spot_msgid.is_some() && r.nzb_files().is_empty() {
+        // A spot's NZB is downloaded the first time it is wanted.
+        if let Err(problem) = spotnet::ensure_nzb(r.id, runtime::connector()).await {
+            return fail(
+                StatusCode::BAD_GATEWAY,
+                &format!("NZB not available: {problem}"),
+            );
+        }
+        r = release(&guid).await?;
+    }
     let files = r.nzb_files();
     if files.is_empty() {
         return fail(StatusCode::BAD_GATEWAY, "NZB not available");
@@ -748,6 +758,11 @@ pub async fn maintenance_status(
         }
     }
     ok(body)
+}
+
+pub async fn spotnet_status(config: Section<Api>, request: Request) -> Reply {
+    admin(&config, &request).await?;
+    ok(spotnet::status().await?)
 }
 
 pub async fn sso() -> Json<Value> {

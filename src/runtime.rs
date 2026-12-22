@@ -344,6 +344,10 @@ pub async fn pass(
                 }
             }
         }
+        // Spotnet runs in every pass over all groups.
+        if only.is_none() && crate::spotnet::enabled() {
+            crate::spotnet::pull(&mut pool, jobs, &mut summary).await;
+        }
         pool.close().await;
         Ok::<_, laravel::Error>(())
     }

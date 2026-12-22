@@ -6,9 +6,12 @@ use laravel::db::{self, col};
 use laravel::http::Request;
 
 use crate::config::Api;
+use serde_json::Value;
+
 use crate::releases::{self, Release, Search};
 use crate::usenet::nzb;
 use crate::{netacl, newznab};
+use crate::{runtime, spotnet};
 
 #[laravel::query]
 struct Params {
@@ -86,13 +89,29 @@ async fn user_exists(apikey: &str) -> laravel::Result<bool> {
         > 0)
 }
 
+/// A spot that was never downloaded gets its NZB now. When that fails the release stays without one.
+async fn with_nzb(release: Release, guid: &str) -> laravel::Result<Release> {
+    let has_files = release
+        .files_data
+        .as_ref()
+        .and_then(Value::as_array)
+        .is_some_and(|files| !files.is_empty());
+    if has_files {
+        return Ok(release);
+    }
+    if let Err(problem) = spotnet::ensure_nzb(release.id, runtime::connector()).await {
+        tracing::warn!("spot NZB {guid}: {problem}");
+        return Ok(release);
+    }
+    Ok(releases::find(guid).await?.unwrap_or(release))
+}
+
 async fn grab(release: Release) -> laravel::Result<Response> {
     let files: Vec<nzb::File> = release
         .files_data
         .and_then(|data| serde_json::from_value(data).ok())
         .unwrap_or_default();
     if files.is_empty() {
-        // Spots that were never downloaded need the NNTP client, which is not ported yet.
         return Ok(error(300, "NZB not available"));
     }
     let meta = nzb::Release {
@@ -154,6 +173,7 @@ pub async fn newznab(config: Section<Api>, request: Request) -> laravel::Result<
                 return Ok(error(300, "No such item"));
             };
             if t == "get" {
+                let release = with_nzb(release, p.id.as_deref().unwrap_or_default()).await?;
                 grab(release).await
             } else {
                 Ok(xml(newznab::rss(&[release.into()], 1, 0, base, apikey)))

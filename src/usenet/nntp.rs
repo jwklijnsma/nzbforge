@@ -175,6 +175,55 @@ impl Nntp {
 
     /// The overview lines of an article range, plain or compressed. An empty range gives no lines.
     pub async fn xover(&mut self, from: u64, to: u64) -> std::io::Result<Vec<String>> {
+        let data = self.xover_data(from, to).await?;
+        Ok(lines_of(&data)
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect())
+    }
+
+    /// The same, with every byte kept as one (latin-1) character: Spotnet signs the raw bytes.
+    pub async fn xover_latin1(&mut self, from: u64, to: u64) -> std::io::Result<Vec<String>> {
+        let data = self.xover_data(from, to).await?;
+        Ok(lines_of(&data)
+            .map(|line| line.iter().map(|&b| char::from(b)).collect())
+            .collect())
+    }
+
+    /// The lines of an article (HEAD, BODY or ARTICLE by message id), None when it is gone.
+    pub async fn fetch(
+        &mut self,
+        command: &str,
+        msgid: &str,
+    ) -> std::io::Result<Option<Vec<Vec<u8>>>> {
+        if msgid.contains([' ', '<', '>']) {
+            return Ok(None);
+        }
+        let (code, message) = self.command(&format!("{command} <{msgid}>")).await?;
+        if code == 430 || code == 423 {
+            return Ok(None);
+        }
+        if !(220..=222).contains(&code) {
+            return Err(fail(format!("{command}: {code} {message}")));
+        }
+        let mut lines = Vec::new();
+        let mut size = 0;
+        loop {
+            let mut line = self.line(MAX_REPLY - size).await?;
+            size += line.len();
+            while line.last().is_some_and(|&b| b == b'\n' || b == b'\r') {
+                line.pop();
+            }
+            if line == b"." {
+                return Ok(Some(lines));
+            }
+            if line.starts_with(b"..") {
+                line.remove(0);
+            }
+            lines.push(line);
+        }
+    }
+
+    async fn xover_data(&mut self, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
         let (code, message) = self.command(&format!("XOVER {from}-{to}")).await?;
         if code == 420 || code == 423 {
             return Ok(Vec::new());
@@ -188,14 +237,13 @@ impl Nntp {
             .first()
             .copied();
         if matches!(first, Some(0x78 | 0x1f)) {
-            let data = self.inflate(first == Some(0x1f)).await?;
-            return Ok(lines_of(&data));
+            return self.inflate(first == Some(0x1f)).await;
         }
         let mut data = Vec::new();
         loop {
             let line = self.line(MAX_REPLY - data.len()).await?;
             if line.trim_ascii_end() == b"." {
-                return Ok(lines_of(&data));
+                return Ok(data);
             }
             data.extend(line);
         }
@@ -251,23 +299,35 @@ impl Nntp {
 }
 
 /// The lines of a dot-terminated listing, without the terminator and the dot stuffing.
-fn lines_of(data: &[u8]) -> Vec<String> {
-    let mut lines: Vec<String> = data
-        .split(|&b| b == b'\n')
+fn lines_of(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut end = data.len();
+    loop {
+        let rest = &data[..end];
+        let rest = rest.strip_suffix(b"\n").unwrap_or(rest);
+        let rest = rest.strip_suffix(b"\r").unwrap_or(rest);
+        let start = rest
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |at| at + 1);
+        if end == 0 || !matches!(&rest[start..], b"" | b".") {
+            break;
+        }
+        end = start;
+    }
+    let data = &data[..end];
+    let data = data.strip_suffix(b"\n").unwrap_or(data);
+    (!data.is_empty())
+        .then(|| data.split(|&b| b == b'\n'))
+        .into_iter()
+        .flatten()
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
         .map(|line| {
-            let line = if line.starts_with(b"..") {
+            if line.starts_with(b"..") {
                 &line[1..]
             } else {
                 line
-            };
-            String::from_utf8_lossy(line).into_owned()
+            }
         })
-        .collect();
-    while lines.last().is_some_and(|l| l.is_empty() || l == ".") {
-        lines.pop();
-    }
-    lines
 }
 
 /// Opens one connection that is ready to use (logged in).
@@ -289,6 +349,7 @@ async fn fetch(
     mut client: Option<Nntp>,
     group: String,
     (from, to): (u64, u64),
+    latin1: bool,
 ) -> (Option<Nntp>, std::io::Result<Vec<String>>) {
     let mut tries = 0;
     loop {
@@ -299,7 +360,11 @@ async fn fetch(
                 None => connector().await?,
             };
             connection.select(&group).await?;
-            let lines = connection.xover(from, to).await?;
+            let lines = if latin1 {
+                connection.xover_latin1(from, to).await?
+            } else {
+                connection.xover(from, to).await?
+            };
             Ok::<_, std::io::Error>((connection, lines))
         }
         .await;
@@ -373,6 +438,24 @@ impl Pool {
         group: &str,
         ranges: &[(u64, u64)],
     ) -> Vec<std::io::Result<Vec<String>>> {
+        self.ranges(group, ranges, false).await
+    }
+
+    /// `overviews` with the bytes kept as they are (see `Nntp::xover_latin1`).
+    pub async fn overviews_latin1(
+        &mut self,
+        group: &str,
+        ranges: &[(u64, u64)],
+    ) -> Vec<std::io::Result<Vec<String>>> {
+        self.ranges(group, ranges, true).await
+    }
+
+    async fn ranges(
+        &mut self,
+        group: &str,
+        ranges: &[(u64, u64)],
+        latin1: bool,
+    ) -> Vec<std::io::Result<Vec<String>>> {
         let tasks: Vec<_> = ranges
             .iter()
             .map(|&range| {
@@ -382,6 +465,7 @@ impl Pool {
                     client,
                     group.to_string(),
                     range,
+                    latin1,
                 ))
             })
             .collect();
@@ -393,6 +477,48 @@ impl Pool {
                     results.push(result);
                 }
                 Err(error) => results.push(Err(fail(error.to_string()))),
+            }
+        }
+        results
+    }
+
+    /// `command` for every message id, as many at a time as there are connections, in the order asked.
+    pub async fn fetch_all(
+        &mut self,
+        command: &'static str,
+        msgids: &[String],
+    ) -> Vec<std::io::Result<Option<Vec<Vec<u8>>>>> {
+        let mut results = Vec::with_capacity(msgids.len());
+        for chunk in msgids.chunks(self.size.max(1)) {
+            let tasks: Vec<_> = chunk
+                .iter()
+                .map(|msgid| {
+                    let (connector, client) = (self.connector.clone(), self.idle.pop());
+                    let msgid = msgid.clone();
+                    tokio::spawn(async move {
+                        let mut connection = match client {
+                            Some(connection) => connection,
+                            None => match connector().await {
+                                Ok(connection) => connection,
+                                Err(error) => return (None, Err(error)),
+                            },
+                        };
+                        match connection.fetch(command, &msgid).await {
+                            Ok(lines) => (Some(connection), Ok(lines)),
+                            // A connection that failed is not used again.
+                            Err(error) => (None, Err(error)),
+                        }
+                    })
+                })
+                .collect();
+            for task in tasks {
+                match task.await {
+                    Ok((client, result)) => {
+                        self.idle.extend(client);
+                        results.push(result);
+                    }
+                    Err(error) => results.push(Err(fail(error.to_string()))),
+                }
             }
         }
         results

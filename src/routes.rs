@@ -30,5 +30,6 @@ pub fn routes(route: &mut Router) {
     route.get("/web/maintenance", web::maintenance_status);
     route.post("/web/maintenance/reindex", web::reindex);
     route.post("/web/maintenance/cleanup", web::cleanup);
+    route.get("/web/spotnet", web::spotnet_status);
     route.get("/web/sso", web::sso);
 }
