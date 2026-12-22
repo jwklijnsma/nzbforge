@@ -1,0 +1,64 @@
+{
+ "spotter_public_modulus": "bNZu/sj1p/dfce29GllyKz+7xAbKf/dFKRVGesRmY7Qh7UgPX7KySeNdPRsXEb/X5mquMOGwZuxVAxlSBriuIQ==",
+ "moderator_public_modulus": "tPf/goi6PQS/rIV0VtKOgf7CHegv5NdyDlzQdMkRuvyZb7XeYRU8Munr2/8X4TWkjId9PYqt9RX5fgh9F7cA9Q==",
+ "other_public_modulus": "W1hTQdVrT9ZoaDSNjgZZ2Cy+z1qDi6yyWiIbF0+ZF7ILfEypCBimHV0ondwuVdqHCPiEHMK38YPGXyUZD855tQ==",
+ "film": {
+  "line": "1\tFtdtest Film (2024) 1080p | GRP\tSpotter <bNZu-ssj1p-sdfce29GllyKz-p7xAbKf-sdFKRVGesRmY7Qh7UgPX7KySeNdPRsXEb-sX5mquMOGwZuxVAxlSBriuIQ.R4uZ2xn9C0qLMxpfVfoElEkkmTYWMKqUkRST-sdiwRxwVWdXPOjLumv5VlTdsFzzHll5YbqR25Cwyi-sDNEkWWJg@17a09b11c02d04z00.1234567.abcd.1764504000.x.y.awFcRGLYaO6p5KC0Z4ftDa9Z8gPO0oSoGDg6NcgfO9ozulmDjSBWbeifzpnVJBrzxGqz-s6CNf1tgpGXI0f6c1g>\tMon, 30 Nov 2026 12:00:00 +0000\t<4c03d22972779x@spot.net>\t\t1000\t10",
+  "id": "4c03d22972779x@spot.net"
+ },
+ "serie": {
+  "line": "2\tFtdtest Serie S02E03\tSpotter <bNZu-ssj1p-sdfce29GllyKz-p7xAbKf-sdFKRVGesRmY7Qh7UgPX7KySeNdPRsXEb-sX5mquMOGwZuxVAxlSBriuIQ.AUDjfVDdUs4buw41NAYAuIt0Txjj1AkGg0lt3Ysc6x8tn3DaLormXaq-sstJK5aWZqp-s70246qoymQ3gFVmYspw@17a09b04c11z01.1234567.abcd.1764504000.x.y.UwJsUmdMNLbssPqb0ZoOvO-sinR-pxrh-sRSjeJyvj20J8uW8NBgUh-spkvc1nz7TOpm2yPSegB9MBeg2Q82ZC73wQ>\tMon, 30 Nov 2026 12:00:00 +0000\t<f9654975102681x@spot.net>\t\t1000\t10",
+  "id": "f9654975102681x@spot.net"
+ },
+ "spam": {
+  "line": "3\tFtdtest Spam\tSpotter <bNZu-ssj1p-sdfce29GllyKz-p7xAbKf-sdFKRVGesRmY7Qh7UgPX7KySeNdPRsXEb-sX5mquMOGwZuxVAxlSBriuIQ.SjuK8YWPntnoaBEKil-ps8LLnu3buXfu9PJ1g4JOjeyLUXS52-pxdkJ7WYCfpUVNQbAy1iDtIqwngdJRFWRY95kQ@17a09z00.1234567.abcd.1764504000.x.y.JY-p3YxdIPyGvtw14YzZ8GIljjfvfHP8wxFhWOt7koM2ueSyAZ5PXH3hcGz0nyuFIkWd-pgTUP7-sRt86tgrBA9rg>\tMon, 30 Nov 2026 12:00:00 +0000\t<98c608a626653x@spot.net>\t\t1000\t10",
+  "id": "98c608a626653x@spot.net"
+ },
+ "old": {
+  "line": "4\tFtdtest Oud\tSpotter <bNZu-ssj1p-sdfce29GllyKz-p7xAbKf-sdFKRVGesRmY7Qh7UgPX7KySeNdPRsXEb-sX5mquMOGwZuxVAxlSBriuIQ.ScTsKkzF9pFzRQ7St2-sMuaHdqYksZ1QnS8gClFfSikn3IYaLuUExRViBV00KEz-sqViOHWazWn7wUV7QBSTp0Gw@17a09b11c02d04z00.1234567.abcd.1764504000.x.y.BoHzn6LCNs9e3K4Nk26FD6xarTjfwvzs-sDAiWRuywjnutTS5ZCU3VBBU4RUadE68eChQ-prEwKJuX1SO4KTIZ1w>\tMon, 01 Jan 2001 00:00:00 +0000\t<ce7575e121142x@spot.net>\t\t1000\t10",
+  "id": "ce7575e121142x@spot.net"
+ },
+ "delete_serie": "1\tdelete f9654975102681x@spot.net\tSpotter <r4nd0m@12a09b11c02d04z00.1234567.abcd.1764504000.x.y.pHX-pfognlEl93IbMXL-sMkDaAPPrFPo3lTdYVzrgosEokgqYLNkUJrMS9PpY9omt0gGisPNbZaCzkfA6L632f3A>\tMon, 30 Nov 2026 12:00:00 +0000\t<mod1@spot.net>\t\t1000\t10",
+ "forged_delete": "1\tdelete 4c03d22972779x@spot.net\tSpotter <r4nd0m@12a09b11c02d04z00.1234567.abcd.1764504000.x.y.Vc2Pb3uQo6pfTWvjOf5TwJ1K8Tq9XSBKGzh-pBBylJn-sUlQi8FFtirbaDHBPnOPxAPb4LZoY8-pn-sPmqPJOO07cA>\tMon, 30 Nov 2026 12:00:00 +0000\t<mod2@spot.net>\t\t1000\t10",
+ "dispose_other": "1\tdispose 4c03d22972779x@spot.net\tSpotter <W1hTQdVrT9ZoaDSNjgZZ2Cy-pz1qDi6yyWiIbF0-pZF7ILfEypCBimHV0ondwuVdqHCPiEHMK38YPGXyUZD855tQ@12a09b11c02d04z00.1234567.abcd.1764504000.x.y.Ty6-p6Bm6eBrHhCVAxXE9oMrWLC6kry-paUxZmJQ7JFSaYndu3Y5jsHshkqKdHYkqJW4dMuRHxXpLeEw3tKRq7cw>\tMon, 30 Nov 2026 12:00:00 +0000\t<disposeother1230x@spot.net>\t\t1000\t10",
+ "dispose_own": "1\tdispose 4c03d22972779x@spot.net\tSpotter <bNZu-ssj1p-sdfce29GllyKz-p7xAbKf-sdFKRVGesRmY7Qh7UgPX7KySeNdPRsXEb-sX5mquMOGwZuxVAxlSBriuIQ@12a09b11c02d04z00.1234567.abcd.1764504000.x.y.IJoim6ejbnOKRc-skVsoiiD4nEKZyHmxPKAbiseCaB-pieDVP1MMe3rT7iZR-p1CnT-sKO-pO6pBIGV65-pndRwXgUJA>\tMon, 30 Nov 2026 12:00:00 +0000\t<disposeown146895x@spot.net>\t\t1000\t10",
+ "no_hashcash_id": "nohashcash@spot.net",
+ "head": [
+  "Message-ID: <4c03d22972779x@spot.net>",
+  "From: Spotter <x@spot.net>",
+  "X-XML: <?xml version=\"1.0\" encoding=\"utf-8\"?><Spotnet><Posting><Key>7</Key><Created>1764504000</Created><Poster>Spotter</Poster",
+  "X-XML: ><Tag>tag</Tag><Title>Film</Title><Description>Mooi & goed[br]tweede regel</Description><Image Width='300' Height='400'>",
+  "X-XML: https://img.example/p.jpg</Image><Size>1234567</Size><Category>01<Sub>01a09</Sub><Sub>01z00</Sub></Category><Website>htt",
+  "X-XML: ps://www.imdb.com/title/tt0000001/</Website><NZB><Segment>nzb1@spot.net</Segment><Segment>nzb2@spot.net</Segment></NZB><",
+  "X-XML: /Posting></Spotnet>"
+ ],
+ "nzb_bodies": [
+  [
+   "\u00adQMO\u00c2@\u0014\u00bc\u00fb+\u009e{0z\u00e8~T\u0010\u00a3m!PLL\fr\u0080\u0083\u001a\u000fmw\u0085j\u00bb[\u00dbm+\u00fczw\u0085\u0084 \u0089\u001e\u00f4\u00b0y\u00fb1\u00f3\u00de\u00cc\u00ac\u00d7\u00ff\u00c83hDY\u00a5",
+   "J\u00fa\u0088a\u008a@\u00c8D\u00f1T.|4\u009f\u00dd8\u0097\u00a8\u001f\u001cy\u00c7\u00e1\u00fdh\u00f60\u001d\u0083\\\u00c70\u009d\u000f\u00efnG\u0080\u001cB\u00a4h\u00d7\u00c3T\u0012\u0012\u00ceB\u0098<\u000e\u0081aF\u00c8x\u0082=A-\u00b5.\u00ae",
+   "\bi\u00db\u0016[T\u009cJ\u009c\u00a8\u00dc\u0002\u0089ib\u0097c\u00c0\u0098k\u008e\u00cc=A\u00db\u00d7H\u0091\u0095\u00ff\u0013\u00d1\u00a5\u00f4\u00dc2Q\u00e0\u00bd\u00a4\u0099\u0080BUZ\u0094>\u00aa\u008bA\u00a6\".J\u0004<\u00d2\u00c2\u0018\u00e9]t\u00ba\u00b4",
+   "C\u00a9\u00f1S\u00d5\u00f1\u00abH"
+  ],
+  [
+   "\u00b4\u008f\u00c2Z=Cxb\u00c4}\u0006\u0007N\u00dek\u00a5\u00af\u00b9\u00b9\u00c2\u00f9[\u00b39\u00c1j,\u001385\u008833aQ\u00aa\u00ba\u00a8\u00b65\u00882\u008d\u008d\u0094\u00a8LE\u0085\u0097\\7\u001e\u00d9<l\u00ab\u0001Vb\u0091\u000b\u00a9w",
+   ";\u0088WZ\u0018G=DJ\u00bf\u0094\u00c8:\u008f\u00ad\\\u0017\u0005\u0085;\u00a8\u000b\u008fl\u0081\u0087\u008c\u00ee>\u0083\u0019\u0006\u00dbg\u0090\u00dd8b\u00c3\u00f8C$\u00eeA$ET\u00ba\u00df2a\u00ff\u009b\t;\u00f0\u0017\u0095\u00bf\u0019\u00b4_\u001f|",
+   "\u0002"
+  ]
+ ],
+ "comment": {
+  "id": "4c03d22972779x.8.1.2@spot.net",
+  "head": [
+   "From: Lezer <c@spot.net>",
+   "X-User-Key: <RSAKeyValue><Modulus>bNZu/sj1p/dfce29GllyKz+7xAbKf/dFKRVGesRmY7Qh7UgPX7KySeNdPRsXEb/X5mquMOGwZuxVAxlSBriuIQ==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>",
+   "X-User-Signature: HE3p0SAXgu-st-paGwKr0TsUt0BHK2DdXincKtDCkb5gvLxiyFHck8SU3ApeuKI1a7KT5n-pgSmo8BJ6Wj52g4GwQ"
+  ],
+  "body": [
+   "Goede film [b]echt[/b]",
+   "tweede regel"
+  ]
+ },
+ "signature": {
+  "message": "hello",
+  "signature": "GMk7ZiK5p5H0dpxAEsBPlhkJ3+x+DRDTXZB70LlUxwPCXyXJrCh9HTZaXNnvamYQZ4vFRaJboXnhap9PuZ7A6Q=="
+ }
+}

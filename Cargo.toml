@@ -10,9 +10,21 @@ publish = false
 name = "app"
 
 [dependencies]
-laravel-rust = { version = "0.4", features = ["database-sqlite", "database-postgres", "database-mysql"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+aws-lc-rs = "1"
+futures-util = "0.3"
+getrandom = "0.3"
+sha1 = "0.10"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+webpki-roots = "1"
+laravel-rust = { version = "0.4", features = ["database-sqlite"] }
+num-bigint = "0.4"
 regex = "1"
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "time"] }
 tracing = "0.1"
+
+[profile.release]
+strip = true

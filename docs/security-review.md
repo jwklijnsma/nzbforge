@@ -1,5 +1,8 @@
 # Security review
 
+> This review was of the earlier **Python** version. The server has since been rewritten in Rust: the file and test
+> names below no longer exist, and the Rust code has not had a review of its own.
+
 Result of a security review of nzbforge, done from the written plan in `PLAN.md` (Phase 0, the inventory, plus
 fixes for the issues it verified). It states what was looked at, what was found, what changed, and what is
 left. It is **not** a claim that nzbforge is secure or fully audited.

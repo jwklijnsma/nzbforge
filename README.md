@@ -1,24 +1,22 @@
 # nzbforge
 
-A small Newznab-compatible Usenet indexer: Python (FastAPI + SQLAlchemy) backend, React (Vite) front end.
+A small Newznab-compatible Usenet indexer: a [Laravel Rust](https://laravel.com/rust) server with a React (Inertia, Vite) web page and SQLite.
 Prowlarr / Sonarr / Radarr talk to `/api` (caps, search, tvsearch, movie, get, details) like any Newznab indexer.
 
 ## Run it
+You need Rust 1.99 or later and Node.js (to build the web page).
+
 ```bash
-cd backend
-python -m venv .venv && source .venv/bin/activate       # Python 3.10+
-pip install -r requirements.txt
-cp .env.example .env && set -a && source .env && set +a
-
-python -m app.cli add-group alt.binaries.example         # groups your provider carries
-uvicorn app.main:app --host 0.0.0.0 --port 8000          # API + UI + header scanner (first start prints/creates the admin key)
-
-cd ../frontend && npm install && npm run build           # UI is then served by uvicorn at :8000
-# or `npm run dev` for hot reload on :5173 (proxies to :8000)
+npm ci && npm run build                                   # the web page, into public/build
+cp .env.example .env                                      # fill in APP_KEY (cargo run -- key:generate --show) and NNTP_*
+cargo run --release -- db:init                            # tables; the first run prints or creates the admin key
+cargo run --release -- add-group alt.binaries.example     # groups your provider carries
+cargo run --release -- serve --host 0.0.0.0 --port 8000   # API + web page + header scanner
+# `npm run dev` next to it gives hot reload for the web page
 ```
 
 ## Run with Podman + systemd (Quadlet)
-Units for Podman 4.4+ are in [`deploy/podman`](deploy/podman): one `nzbforge` container (API + UI on :8000 and the
+Units for Podman 4.4+ are in [`deploy/podman`](deploy/podman): one `nzbforge` container (API + web page on :8000 and the
 header scanner in the same process) with the `nzbforge-data` volume (SQLite in `/data`).
 
 ```bash
@@ -27,19 +25,19 @@ git clone https://github.com/jwklijnsma/nzbforge && cd nzbforge/deploy/podman
 $EDITOR ~/.config/nzbforge/nzbforge.env      # NNTP_* and more, see Configuration (ADMIN_KEY is generated)
 systemctl --user start nzbforge
 loginctl enable-linger $USER     # start at boot / keep running after logout
-podman exec nzbforge python -m app.cli add-group alt.binaries.example
+podman exec nzbforge nzbforge add-group alt.binaries.example
 journalctl --user -u nzbforge -f
 ```
 The units carry `AutoUpdate=registry`, so `systemctl --user enable --now podman-auto-update.timer` keeps them on the latest release.
 If the GHCR package is private, run `podman login ghcr.io` first.
 
-The unit restarts the container when its health check (`/healthz`: web server and scanner thread) fails 10 times in a row (about 10 minutes, after a 2-minute start
-period). While troubleshooting you can turn that off with `HealthOnFailure=none` in `nzbforge.container`, then
-`systemctl daemon-reload`. If the web server ever stops answering for 30 seconds, nzbforge writes the stack of every
-thread to the log (`podman logs nzbforge`), which shows where it is stuck.
+The unit restarts the container when its health check (`/healthz`: the web server) fails 10 times in a row.
+
+**Coming from the Python version:** keep the data volume and env file, and run `./install.sh` again (the health
+command changed). The database is upgraded on start. Postgres and MariaDB are no longer supported.
 
 ## Configuration
-All settings are environment variables. Put them in `backend/.env` (manual install) or in the env file the Podman
+All settings are environment variables. Put them in `.env` (manual install) or in the env file the Podman
 unit reads (`~/.config/nzbforge/nzbforge.env` rootless, `/etc/nzbforge/nzbforge.env` rootful), one `KEY=value` per line.
 In the Podman env file, don't put quotes or comments after a value. After a change, restart nzbforge
 (`systemctl --user restart nzbforge`, or without `--user` for rootful).
@@ -47,8 +45,8 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 ### General
 | Option | Default | What it does |
 |---|---|---|
-| `DATABASE_URL` | `sqlite:///./nzbforge.db` (container: `sqlite:////data/nzbforge.db`) | Database. SQLite, Postgres or MariaDB, see [Database](#database). |
-| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `python -m app.cli rotate-key NAME`. |
+| `DATABASE_URL` | `sqlite:///nzbforge.db` (container: `sqlite:////data/nzbforge.db`) | The SQLite database, see [Database](docs/database.md). |
+| `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `nzbforge rotate-key NAME` ([Command line](docs/cli.md)). |
 | `SCANNER` | `auto` | Header scanner inside the web process. `auto`: on when `NNTP_HOST` is set. `1`: always on. `0`: off (pulling by hand from the Admin tab still works). |
 
 ### Usenet server
@@ -95,25 +93,54 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 ### Security
 | Option | Default | What it does |
 |---|---|---|
-| `API_DOCS` | `0` | `1` serves the interactive API docs (`/docs`, `/redoc`, `/openapi.json`); off by default because they list every route without a key. |
-| `NZB_MAX_SEGMENTS` | `1000000` | Most segments one generated NZB may hold; a bigger release is refused. |
+| `NZB_MAX_SEGMENTS` | `1000000` | Most segments one generated NZB may hold (about 100 MB of XML). A release with more is refused with an error. |
+| `NNTP_MAX_RESPONSE_MB` | `512` | See [Usenet server](#usenet-server). |
 
-See [docs/security-review.md](docs/security-review.md) for the threat model and limits.
+See [Security review](docs/security-review.md) for the threat model and what each limit protects against.
 
 ### Single sign-on
-Optional OIDC login for the web UI (authentik, Keycloak, ...): see [Single sign-on (OIDC)](#single-sign-on-oidc).
+Optional OIDC login for the web page: see [Single sign-on (OIDC)](#single-sign-on-oidc).
 
-### Retention and cleanup
+### API key IP allowlist
+By default an API key works from anywhere. To limit keys to known clients (Prowlarr, Sonarr, Radarr, scripts, your LAN):
+
 | Option | Default | What it does |
 |---|---|---|
-| `PROFILE` | `full` | `spotnet`: Spotnet only, a year of spots: light and Spotweb-like. |
-| `RETENTION_DAYS` | `0` | Delete releases older than this. `0` = keep everything. |
-| `SKIP_OBFUSCATED` | `0` | `1`: no releases whose whole name is a random string, and remove those already there. |
-| `IMPORT_ADULT` | `1` | `0`: skip adult releases and spots. |
-| `COLLECTION_MAX_DAYS` | `0` | Drop collections older than this, complete or not. |
-| `MAINTENANCE_AT` | `04:30` | Daily cleanup and database tidying. |
+| `API_ALLOWED_IPS` | – | Comma-separated IP addresses and networks, e.g. `192.168.1.10, 10.0.0.0/8, fd00::/8`. While it is empty there is no limit. When set, a request with an API key (`/api?apikey=...` or the `X-Api-Key` header) from any other address is refused. An entry that is not an address or network is ignored and logged; a list with only such entries lets nobody in. |
+| `API_TRUST_PROXY` | `0` | Set to `1` behind a reverse proxy: the client address is then the **last** `X-Forwarded-For` entry (the one your proxy added). Only set it when every request passes through such a proxy, otherwise clients could forge it. |
 
-Details, `cleanup` and `reindex`: [docs/maintenance.md](docs/maintenance.md).
+- A browser with a live single sign-on session is not checked (it signed in at the provider); the list is for the keys.
+- Without SSO the web UI also signs in with an API key, so the list applies to the people using it too.
+
+### Spotnet
+Real Spotnet spots, comments and spam reports; see [Spotnet](docs/spotnet.md) for what each does.
+
+| Option | Default | What it does |
+|---|---|---|
+| `SPOTNET` | `0` | `1` = read Spotnet on every full scan pass (needs `NNTP_HOST`). |
+| `SPOTNET_DAYS` | `30` | First pull of each Spotnet group starts this many days back. `0` = `INITIAL_ARTICLES` back. |
+| `SPOTNET_FULL_PER_PASS` | `500` | Full spots (description, image, NZB ids) read per pass. |
+| `SPOTNET_COMMENTS_PER_PASS` | `500` | Comments read and checked per pass. `0` = no comments. |
+| `SPOTNET_REPORT_LIMIT` | `2` | Remove a spot once this many different posters reported it. `0` = never. |
+| `SPOTNET_SPOT_GROUP` | `free.pt` | Spots. |
+| `SPOTNET_NZB_GROUP` | `alt.binaries.ftd` | NZBs. |
+| `SPOTNET_COMMENT_GROUP` | `free.usenet` | Comments. |
+| `SPOTNET_REPORT_GROUP` | `free.willey` | Spam reports. |
+
+
+### Retention and cleanup
+Keep the database in check, like Spottarr's cleanup job. See [Maintenance](docs/maintenance.md).
+
+| Option | Default | What it does |
+|---|---|---|
+| `PROFILE` | `full` | `spotnet`: a light, Spotweb-like setup: Spotnet on, no alt.binaries pulling, a year of spots (`SPOTNET=1`, `BINARIES=0`, `SPOTNET_DAYS=365`, `RETENTION_DAYS=365`). Settings you set yourself win. |
+| `BINARIES` | `1` | `0`: don't pull alt.binaries groups in a full pass (Spotnet only). A group pulled by hand still works. |
+| `RETENTION_DAYS` | `0` | Delete releases (and Spotnet comments and reports) posted longer ago than this. `0` = keep everything. |
+| `SKIP_OBFUSCATED` | `0` | `1`: no releases whose whole name is a random string (Sonarr/Radarr and search can't find them); the cleanup also removes those already there. Spots are never affected. |
+| `IMPORT_ADULT` | `1` | `0`: skip adult (6000) releases and spots, like Spottarr's `IMPORTADULTCONTENT=false`; the cleanup also removes those already there (with their Spotnet comments and reports). |
+| `COLLECTION_MAX_DAYS` | `0` | Drop any collection older than this, complete or not, so the collections table can't grow without end. `0` = off. |
+| `MAINTENANCE_AT` | `04:30` | Daily (server time): retention, junk removal, `ANALYZE`, WAL checkpoint, and freed space back to the disk where possible. Empty = off. |
+| `MAINTENANCE_VACUUM` | `0` | `1`: also a full `VACUUM` when there is enough free disk (about the database's size). It blocks writes while it runs. |
 
 ### Send to downloader (NZBGet / SABnzbd)
 Shows a **Send** button in the spot list and spot view.
@@ -128,13 +155,15 @@ Shows a **Send** button in the spot list and spot view.
 | `DOWNLOADER_PRIORITY` | `normal` | Priority of NZBs sent with **Send**: `low`, `normal`, `high`, `veryhigh` or `force` (starts at once, even when the queue is paused). |
 
 ### Web server
-These are uvicorn options, on the command line rather than in the env file (the container already uses them):
+| Option | Default | What it does |
+|---|---|---|
+| `APP_URL` | – | The address the server is used on, e.g. `http://192.168.1.10:8000`. When set, only that host (and its subdomains) is answered; when empty, any name is. |
+| `NZBFORGE_TRUSTED_HOSTS` | – | More host names or addresses to answer, comma-separated (for example the one Prowlarr uses). |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` | Reverse proxies whose `X-Forwarded-*` headers are used, so NZB links get the right host and scheme. `*` trusts whoever connects. |
+| `APP_KEY` | container: made on first start, kept in `/data/app.key` | Signs cookies. |
+| `PORT` | `8000` | Container only: where it listens. On a manual install use `serve --host ... --port ...`. |
 
-| Option | What it does |
-|---|---|
-| `--host 0.0.0.0 --port 8000` | Where the API and UI listen. In the Podman unit change `PublishPort=8000:8000` instead. |
-| `--proxy-headers` | Behind a reverse proxy: use the `X-Forwarded-*` headers so NZB links in the API get the right host and scheme. |
-| `--workers` | Keep at 1 (the default): every worker would start its own scanner. |
+Run one server: every server starts its own scanner.
 
 ### Example
 ```ini
@@ -182,7 +211,7 @@ SSO when the issuer is set but one of the required values is missing.)
   `OIDC_ALLOWED_GROUPS`. See finding O-02 in the [security review](docs/security-review.md).
 
 ## Command line
-Run inside the container with `podman exec nzbforge python -m app.cli ...`, or from `backend/` on a manual install.
+Run inside the container with `podman exec nzbforge nzbforge ...`, or on a manual install with `cargo run --release -- ...`.
 
 | Command | What it does |
 |---|---|
@@ -191,45 +220,35 @@ Run inside the container with `podman exec nzbforge python -m app.cli ...`, or f
 | `create-user NAME [--admin]` | Create a user with its own API key (e.g. one per Sonarr/Radarr). |
 | `rotate-key NAME` | Give a user a new API key (printed once); the old key stops working at once. Use it when a key leaked, or to see a key again: keys are not shown by `list`. |
 | `list` | Show groups and users (API keys are not shown). |
-| `python -m app.scanner` | Run the scanner on its own (use `SCANNER=0` for uvicorn then). |
+| `cleanup` | Retention, junk releases and database tidying now (see [Maintenance](docs/maintenance.md)). |
+| `reindex [--since DATE] [--category N]` | Run the current parser over existing releases. |
+| `db:init` | Create or upgrade the tables, and the admin user when there are no users. The container does this on every start. |
+| `scan [--forever]` | Run the scanner on its own (use `SCANNER=0` for the server then). |
+| `health` | Exit 0 when the running server answers. |
 
 ## Database
-SQLite works out of the box (WAL mode, so the UI stays fast while the scanner writes). Keep the SQLite file on a
-**local disk**, not on NFS/SMB: SQLite's locking doesn't work reliably over network shares. For large indexes
-(hundreds of active groups, millions of headers) use Postgres or MariaDB.
+nzbforge uses SQLite (WAL mode, so the web page stays fast while the scanner writes). Keep the file on a
+**local disk**, not on NFS/SMB: SQLite's locking doesn't work reliably over network shares.
 
-**Postgres**: `pip install "psycopg[binary]"`, then
-```
-DATABASE_URL=postgresql+psycopg://nzbforge:password@db-host/nzbforge
-```
-**MariaDB**: `pip install pymysql`, create the database and user (MySQL 8 is not supported yet: it lacks
-`CREATE INDEX IF NOT EXISTS`, which the start-up migration uses):
-```sql
-CREATE DATABASE nzbforge CHARACTER SET utf8mb4;
-CREATE USER 'nzbforge'@'%' IDENTIFIED BY 'password';
-GRANT ALL PRIVILEGES ON nzbforge.* TO 'nzbforge'@'%';
-```
-then
-```
-DATABASE_URL=mysql+pymysql://nzbforge:password@db-host/nzbforge
-```
-Tables and new columns are created automatically on start. The container image only includes the SQLite driver;
-for Postgres or MariaDB in the container, build your own image with the extra driver added to `backend/requirements.txt`.
+Tables and new columns are created on start (`db:init`). A database of the earlier Python version is upgraded in
+place: point `DATABASE_URL` at it. The word index is then built in the background, and search works meanwhile.
+
+Postgres and MariaDB, which the Python version also supported, are **not** supported. There is no tool to move such a
+database to SQLite.
 
 ## Add to Prowlarr
-Indexers > Add > **Generic Newznab**. URL `http://<host>:8000`, API path `/api`, API key of the user you made for it (`python -m app.cli create-user prowlarr`).
+Indexers > Add > **Generic Newznab**. URL `http://<host>:8000`, API path `/api`, API key of the user you made for it (`nzbforge create-user prowlarr`).
 Categories: 1000 Console, 2000 Movies (2030 SD, 2040 HD, 2045 UHD), 3000 Audio (3010 MP3, 3030 Audiobook, 3040 Lossless),
 4000 PC (4030 Mac, 4050 Games), 5000 TV (5030 SD, 5040 HD, 5045 UHD), 6000 XXX, 7000 Other (7020 Ebook).
-Use `python -m app.cli create-user NAME` for more keys.
-Behind a reverse proxy run uvicorn with `--proxy-headers` so NZB links get the right host.
+Use `nzbforge create-user NAME` for more keys.
+Behind a reverse proxy on another machine, set `FORWARDED_ALLOW_IPS` so NZB links get the right host.
 
 ## How it works
-The scanner runs as a background thread inside the uvicorn process (one process, one container). It starts
-automatically when `NNTP_HOST` is set; `SCANNER=0` turns it off, `SCANNER=1` forces it on. Keep uvicorn at one
-worker (the default), or each worker starts its own scanner. To run it separately anyway: `SCANNER=0` for uvicorn
-plus `python -m app.scanner`.
+The scanner runs inside the web server (one process, one container). It starts automatically when `NNTP_HOST` is
+set; `SCANNER=0` turns it off, `SCANNER=1` forces it on. To run it separately: `SCANNER=0` for the server plus
+`nzbforge scan --forever`.
 
-1. `scanner.py` pulls XOVER headers from your Usenet provider, parses `"file.ext" yEnc (n/N)` subjects and groups them per poster + base name into collections.
+1. The scanner pulls XOVER headers from your Usenet provider, parses `"file.ext" yEnc (n/N)` subjects and groups them per poster + base name into collections.
 2. When a collection is complete (or >= MIN_COMPLETION and idle 2h) it becomes a `Release`, classified into Newznab categories with season/episode parsed from the name.
 3. `/api?t=get` builds the NZB on the fly from the stored message-ids.
 
@@ -254,7 +273,7 @@ plus `python -m app.scanner`.
 
 On a test server with 0.4 s latency per 10,000 headers: 18,000 headers/s before, 56,000 headers/s with 8 connections.
 Simulated pull of 300 mixed-size groups (40 ms round trip, 16 connections): 11,700 headers/s before the cross-group
-pipeline, 38,000 headers/s after. Past that the limit is CPU (parsing + saving run in one Python process), not your line.
+pipeline, 38,000 headers/s after. Past that the limit is CPU (parsing + saving run in one process), not your line.
 
 ## Pulling groups (Admin tab)
 ![Pull progress](docs/img/pulling.png)
@@ -321,7 +340,7 @@ Status: the **Spotnet** card on the Admin tab, or `GET /web/spotnet`. More in th
 
 ## Known limits (next things to build)
 - Obfuscated posts (random per-file names) are not grouped; needs set-marker/poster/time-window grouping.
-- Collections store parts in a JSON column. Fine for a personal index; for millions of headers a `parts` table + Postgres would scale better.
+- Collections store parts in a JSON column. Fine for a personal index; for millions of headers a `parts` table would scale better.
 - Categories come from name heuristics; TV/movie metadata comes from TVmaze/Cinemeta/TMDB title matching (no TVDB API).
 - No PAR2 inspection, passworded-release detection, or release de-duplication across groups.
 - Check your Usenet provider's terms before bulk-scanning headers.

@@ -1,10 +1,14 @@
 .git
 .github
 **/node_modules
-frontend/dist
-**/__pycache__
 **/.venv
 *.db
 .env
-backend/.env
 neofetchlog
+public/build
+public/hot
+target
+go
+docs
+deploy
+tests

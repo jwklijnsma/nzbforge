@@ -1,0 +1,394 @@
+//! The scanner against a scripted news server and an in-memory database.
+
+use app::cleanup::{self, Filters, Removed, is_obfuscated};
+use app::releases::match_query;
+use app::runtime::group_name_ok;
+use app::scanner::{
+    Group, Settings, Verdict, article_at, parse_date, parse_overview, pull, verdict,
+};
+use app::schema;
+use app::usenet::nntp::{Connector, Nntp, Pool};
+use flate2::{Compress, Compression, FlushCompress};
+use laravel::Application;
+use laravel::db::{self, col};
+use laravel::testing::prelude::*;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+
+fn application() -> Application {
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", "sqlite::memory:"),
+        ])
+        .with_config(|config, _| {
+            let mut memory = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
+            memory.max_connections = 1;
+            memory.idle_timeout = None;
+            memory.max_lifetime = None;
+            config.database.default = "memory".into();
+            config.database.add_connection("memory", memory);
+        })
+        .create()
+}
+
+fn line(number: u64, subject: &str) -> String {
+    format!(
+        "{number}\t{subject}\tposter@example.com\tMon, 05 Jan 2026 10:00:00 +0000\t<m{number}@x>\t\t100\t1"
+    )
+}
+
+/// Answers GROUP and XOVER for articles 1..=lines.len().
+async fn serve(stream: DuplexStream, lines: Vec<String>) {
+    let mut compressed = None;
+    let mut stream = BufReader::new(stream);
+    stream.write_all(b"200 ready\r\n").await.unwrap();
+    let mut command = String::new();
+    while stream.read_line(&mut command).await.unwrap_or(0) > 0 {
+        let reply = if command.starts_with("GROUP ") {
+            format!("211 {0} 1 {0} alt.test\r\n", lines.len())
+        } else if let Some(range) = command.trim().strip_prefix("XOVER ") {
+            let (a, b) = range.split_once('-').unwrap();
+            let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+            let body: String = lines[a - 1..b].iter().map(|l| format!("{l}\r\n")).collect();
+            if let Some(ending) = compressed {
+                let mut packed = b"224 overview [COMPRESS=GZIP]\r\n".to_vec();
+                packed.extend(pack(format!("{body}.\r\n").as_bytes(), ending));
+                stream.write_all(&packed).await.unwrap();
+                command.clear();
+                continue;
+            }
+            format!("224 overview\r\n{body}.\r\n")
+        } else if command.starts_with("XFEATURE COMPRESS GZIP") {
+            compressed = Some(match command.trim().rsplit(' ').next() {
+                Some("open") => Ending::Open,
+                Some("bare") => Ending::Bare,
+                _ => Ending::Dot,
+            });
+            "290 ok\r\n".to_string()
+        } else {
+            "500 what\r\n".to_string()
+        };
+        stream.write_all(reply.as_bytes()).await.unwrap();
+        command.clear();
+    }
+}
+
+/// How a server ends a compressed reply.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// A closed zlib stream followed by ".\r\n".
+    Dot,
+    /// A closed stream only.
+    Bare,
+    /// A flushed stream that is never closed.
+    Open,
+}
+
+fn pack(data: &[u8], ending: Ending) -> Vec<u8> {
+    let mut packer = Compress::new(Compression::default(), true);
+    let mut out = Vec::with_capacity(data.len() + 1024);
+    let flush = match ending {
+        Ending::Open => FlushCompress::Sync,
+        _ => FlushCompress::Finish,
+    };
+    packer.compress_vec(data, &mut out, flush).unwrap();
+    if matches!(ending, Ending::Dot) {
+        out.extend(b".\r\n");
+    }
+    out
+}
+
+async fn pool(lines: Vec<String>, size: usize) -> Pool {
+    let connector: Connector = Arc::new(move || {
+        let lines = lines.clone();
+        Box::pin(async move {
+            let (ours, theirs) = tokio::io::duplex(1 << 16);
+            tokio::spawn(serve(theirs, lines));
+            Nntp::greet(Box::new(ours)).await
+        })
+    });
+    Pool::open(connector, size).await.unwrap()
+}
+
+fn settings(batch: u64) -> Settings {
+    Settings {
+        batch,
+        initial_articles: 1000,
+        skip_stale_days: 0,
+        ..Settings::default()
+    }
+}
+
+async fn group() -> laravel::Result<Group> {
+    Ok(db::table("groups")
+        .filter(col("name").eq("alt.test"))
+        .first()
+        .await?
+        .expect("the group"))
+}
+
+#[test]
+fn overview_dates_are_read_with_their_zone() {
+    assert_eq!(parse_date("Thu, 01 Jan 1970 01:00:00 +0100"), Some(0));
+    assert_eq!(parse_date("1 Jan 1970 00:00 GMT"), Some(0));
+    assert_eq!(parse_date("yesterday"), None);
+}
+
+#[test]
+fn lines_without_a_binary_subject_are_skipped() {
+    assert!(parse_overview(&line(1, "Some.Show \"a.rar\" yEnc (1/1)"), 0).is_some());
+    assert!(parse_overview(&line(2, "just talking"), 0).is_none());
+    assert!(parse_overview("short\tline", 0).is_none());
+}
+
+#[test]
+fn a_collection_waits_until_it_is_whole_or_old() {
+    let limits = settings(1).limits;
+    let check = |idle, have| verdict(idle, idle, have, 100, 1, None, &limits);
+    assert_eq!(check(60, 100), Verdict::Wait);
+    assert_eq!(check(900, 100), Verdict::Ready);
+    assert_eq!(check(900, 95), Verdict::Wait);
+    assert_eq!(check(3 * 3600, 95), Verdict::Ready);
+    assert_eq!(check(10 * 86_400, 50), Verdict::Stale);
+    assert_eq!(
+        verdict(900, 900, 10, 10, 1, Some(3), &limits),
+        Verdict::Wait
+    );
+}
+
+#[test]
+fn group_names_and_search_words_cannot_carry_syntax() {
+    assert!(group_name_ok("alt.binaries.test+x"));
+    assert!(!group_name_ok("alt.test\r\nQUIT"));
+    assert!(!group_name_ok(""));
+    assert_eq!(
+        match_query("The \"Matrix\" OR*"),
+        "\"the\"* \"matrix\"* \"or\"*"
+    );
+}
+
+#[test]
+fn trusted_hosts_are_a_comma_separated_list() {
+    assert_eq!(
+        app::trusted_hosts(" 192.168.1.10, nzb.example.com ,"),
+        ["192.168.1.10", "nzb.example.com"]
+    );
+    assert!(app::trusted_hosts("").is_empty());
+}
+
+#[laravel::test(app = application)]
+async fn parts_from_two_batches_become_one_searchable_release(
+    app: Application,
+) -> laravel::Result<()> {
+    schema::create().await?;
+    for sql in [
+        "INSERT INTO \"groups\" (name, last_article, active) VALUES ('alt.test', 0, 1)",
+        "INSERT INTO users (username, api_key, is_admin) VALUES ('admin', 'secret-key', 1)",
+    ] {
+        schema::statement(sql).await?;
+    }
+    let lines = vec![
+        line(1, "Some.Movie.2024 \"Some.Movie.2024.rar\" yEnc (1/2)"),
+        line(2, "Some.Movie.2024 \"Some.Movie.2024.rar\" yEnc (2/2)"),
+        line(3, "Half.Posted \"Half.Posted.rar\" yEnc (1/9)"),
+        // A post is only complete once the pull has moved on past it in posting time.
+        line(4, "Later.Post \"Later.Post.rar\" yEnc (1/9)").replace("10:00:00", "11:00:00"),
+    ];
+
+    let (headers, made) = pull(
+        &mut pool(lines.clone(), 3).await,
+        &group().await?,
+        &settings(1),
+    )
+    .await?;
+
+    assert_eq!((headers, made), (4, 1));
+    assert_eq!(group().await?.last_article, 4);
+    app.get("/api?t=search&apikey=secret-key&q=mov")
+        .await
+        .assert_see("total=\"1\"")
+        .assert_see("name=\"size\" value=\"200\"");
+    app.get("/api?t=search&apikey=secret-key&q=ovie")
+        .await
+        .assert_see("total=\"0\"");
+
+    // Nothing new: nothing is read or made twice.
+    let again = pull(&mut pool(lines, 1).await, &group().await?, &settings(10)).await?;
+    assert_eq!(again, (0, 0));
+    Ok(())
+}
+
+async fn client(lines: Vec<String>) -> Nntp {
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    tokio::spawn(serve(theirs, lines));
+    Nntp::greet(Box::new(ours)).await.unwrap()
+}
+
+#[tokio::test]
+async fn overviews_are_read_compressed_however_the_server_ends_them() {
+    let lines: Vec<String> = (1..=3000).map(|n| line(n, "a \"a.rar\" (1/1)")).collect();
+    for ending in ["dot", "bare", "open"] {
+        let mut nntp = client(lines.clone()).await;
+        let (code, _) = nntp
+            .command(&format!("XFEATURE COMPRESS GZIP {ending}"))
+            .await
+            .unwrap();
+        assert_eq!(code, 290);
+        nntp.group("alt.test").await.unwrap();
+        // Twice: nothing of one reply may be left over for the next.
+        assert_eq!(nntp.xover(1, 3000).await.unwrap(), lines, "{ending}");
+        assert_eq!(nntp.xover(2, 3).await.unwrap(), lines[1..3], "{ending}");
+    }
+}
+
+#[tokio::test]
+async fn parallel_ranges_come_back_in_order() {
+    let lines: Vec<String> = (1..=50).map(|n| line(n, "x")).collect();
+    let mut pool = pool(lines.clone(), 4).await;
+    assert_eq!(pool.size(), 4);
+    let ranges = [(1, 10), (11, 20), (21, 30), (31, 40)];
+    let results = pool.overviews("alt.test", &ranges).await;
+    let got: Vec<String> = results.into_iter().flat_map(Result::unwrap).collect();
+    assert_eq!(got, lines[..40]);
+}
+
+#[tokio::test]
+async fn the_first_article_of_a_date_is_found_without_reading_up_to_it() {
+    // 5000 old articles, then 5000 new ones.
+    let lines: Vec<String> = (1..=10_000)
+        .map(|n| {
+            let year = if n <= 5000 { "2020" } else { "2026" };
+            line(n, "x").replace("2026", year)
+        })
+        .collect();
+    let mut nntp = client(lines).await;
+    let since = parse_date("1 Jan 2025 00:00 GMT").unwrap();
+    let found = article_at(&mut nntp, 1, 10_000, since).await.unwrap();
+    assert!((4000..=5001).contains(&found), "{found}");
+    assert_eq!(article_at(&mut nntp, 1, 10_000, 0).await.unwrap(), 1);
+}
+
+#[test]
+fn only_whole_random_names_are_obfuscated() {
+    assert!(is_obfuscated("0123456789abcdef0123456789abcdef"));
+    assert!(is_obfuscated("x8Kd02mQpL7vRt4bNs9wYz"));
+    assert!(!is_obfuscated("Some.Movie.2024.1080p.WEB"));
+    assert!(!is_obfuscated("Antidisestablishmentarianism"));
+    let filters = Filters {
+        adult: false,
+        skip_obfuscated: true,
+        retention_days: 0,
+    };
+    assert!(filters.wanted("Some.Movie.2024", 2000));
+    assert!(!filters.wanted("Anything", 6000));
+    assert!(!filters.wanted("0123456789abcdef0123456789abcdef", 7010));
+}
+
+async fn add_group() -> laravel::Result<()> {
+    schema::create().await?;
+    schema::statement(
+        "INSERT INTO \"groups\" (name, last_article, active) VALUES ('alt.test', 0, 1)",
+    )
+    .await
+}
+
+async fn switched_off() -> laravel::Result<Option<String>> {
+    let row: Option<(bool, Option<String>)> = db::table("groups")
+        .select(["active", "last_error"])
+        .first()
+        .await?;
+    Ok(row.filter(|(active, _)| !active).and_then(|(_, why)| why))
+}
+
+#[laravel::test(app = application)]
+async fn a_dead_group_is_switched_off_before_it_is_read(_app: Application) -> laravel::Result<()> {
+    add_group().await?;
+    let lines = vec![line(1, "Old \"old.rar\" (1/1)").replace("2026", "2019")];
+    let settings = Settings {
+        skip_stale_days: 30,
+        ..settings(10)
+    };
+
+    let (headers, _) = pull(&mut pool(lines, 2).await, &group().await?, &settings).await?;
+
+    assert_eq!(headers, 0);
+    assert!(
+        switched_off()
+            .await?
+            .unwrap()
+            .starts_with("Skipped: no new posts")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = application)]
+async fn a_group_of_talk_is_switched_off_while_it_is_read(
+    _app: Application,
+) -> laravel::Result<()> {
+    add_group().await?;
+    let lines = (1..=40).map(|n| line(n, "just talking")).collect();
+    let settings = Settings {
+        skip_junk_after: 10,
+        ..settings(10)
+    };
+
+    let (headers, made) = pull(&mut pool(lines, 2).await, &group().await?, &settings).await?;
+
+    assert_eq!((headers, made), (10, 0));
+    assert_eq!(group().await?.last_article, 10);
+    assert!(
+        switched_off()
+            .await?
+            .unwrap()
+            .contains("0 binary posts in 10 headers")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = application)]
+async fn cleanup_removes_old_adult_and_random_releases(_app: Application) -> laravel::Result<()> {
+    schema::create().await?;
+    for (id, name, category, posted) in [
+        (1, "Keep.This.2026", 2000, "2999-01-01 00:00:00.000000"),
+        (2, "Too.Old.2001", 2000, "2001-01-01 00:00:00.000000"),
+        (3, "Adult.Title", 6000, "2999-01-01 00:00:00.000000"),
+        (
+            4,
+            "0123456789abcdef0123456789abcdef",
+            7000,
+            "2999-01-01 00:00:00.000000",
+        ),
+    ] {
+        db::table("releases")
+            .insert(db::values! {
+                id: id, guid: id.to_string(), name: name, searchname: name, poster: "p",
+                size: 1, files: 1, posted: posted, category: category, group_name: "alt.test",
+                grabs: 0, files_data: "[]",
+            })
+            .await?;
+    }
+    let filters = Filters {
+        adult: false,
+        skip_obfuscated: true,
+        retention_days: 30,
+    };
+
+    let removed = cleanup::run(&filters).await?;
+
+    assert_eq!(
+        removed,
+        Removed {
+            retention: 1,
+            obfuscated: 1,
+            adult: 1
+        }
+    );
+    let left: Vec<i64> = db::table("releases").pluck("id").await?;
+    assert_eq!(left, [1]);
+    assert!(cleanup::next_run("04:30").is_some());
+    assert!(cleanup::next_run("").is_none());
+    assert!(cleanup::next_run("25:00").is_none());
+    Ok(())
+}

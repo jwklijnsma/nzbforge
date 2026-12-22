@@ -5,7 +5,7 @@
 
 [project]
 site_name = "nzbforge"
-site_description = "A small Newznab-compatible Usenet indexer: FastAPI + SQLAlchemy backend, React front end, for Prowlarr, Sonarr and Radarr"
+site_description = "A small Newznab-compatible Usenet indexer: Laravel Rust server, React web page, for Prowlarr, Sonarr and Radarr"
 site_url = "https://jwklijnsma.github.io/nzbforge/"
 repo_url = "https://github.com/jwklijnsma/nzbforge"
 repo_name = "jwklijnsma/nzbforge"

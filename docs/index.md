@@ -1,6 +1,6 @@
 # nzbforge
 
-**A small Newznab-compatible Usenet indexer** — Python (FastAPI + SQLAlchemy) backend and a
+**A small Newznab-compatible Usenet indexer** — a Laravel Rust server with a
 React (Vite) front end. Prowlarr, Sonarr and Radarr talk to `/api` (caps, search, tvsearch,
 movie, get, details) like any Newznab indexer.
 
