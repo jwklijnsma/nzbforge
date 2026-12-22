@@ -10,7 +10,7 @@ const TITLE: &str = "nzbforge";
 
 type Category = (u32, &'static str, &'static [(u32, &'static str)]);
 
-const CATEGORIES: &[Category] = &[
+pub const CATEGORIES: &[Category] = &[
     (1000, "Console", &[]),
     (2000, "Movies", &[(2030, "SD"), (2040, "HD"), (2045, "UHD")]),
     (

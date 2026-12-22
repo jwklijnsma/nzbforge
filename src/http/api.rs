@@ -4,7 +4,6 @@ use laravel::axum::response::{IntoResponse, Response};
 use laravel::config::Section;
 use laravel::db::{self, col};
 use laravel::http::Request;
-use laravel::time::Timestamp;
 
 use crate::config::Api;
 use crate::releases::{self, Release, Search};
@@ -36,12 +35,6 @@ fn number(value: &Option<String>) -> Option<i64> {
         .and_then(|v| v.parse().ok())
 }
 
-fn since(days: i64) -> Option<laravel::time::civil::DateTime> {
-    let seconds = days.min(100_000).checked_mul(86_400)?;
-    let then = Timestamp::from_second(Timestamp::now().as_second() - seconds).ok()?;
-    Some(then.in_tz("UTC").ok()?.datetime())
-}
-
 fn reply(content_type: &'static str, body: String) -> Response {
     (
         [
@@ -65,7 +58,7 @@ fn error(code: u32, description: &str) -> Response {
 
 /// The client address: the connection's, or behind a trusted proxy the entry that proxy added
 /// (earlier entries of X-Forwarded-For come from the client and can be forged).
-fn client_ip(request: &Request, config: &Api) -> String {
+pub(crate) fn client_ip(request: &Request, config: &Api) -> String {
     let trust = config
         .trust_proxy
         .as_deref()
@@ -143,7 +136,7 @@ pub async fn newznab(config: Section<Api>, request: Request) -> laravel::Result<
             let limit = number(&p.limit).map_or(50, |n| n.clamp(1, 100)) as u64;
             let offset = number(&p.offset).map_or(0, |n| n.min(1_000_000_000)) as u64;
             let search = Search {
-                since: number(&p.maxage).and_then(since),
+                since: number(&p.maxage).and_then(releases::days_ago),
                 season: number(&p.season),
                 episode: number(&p.ep),
                 tvdbid: number(&p.tvdbid),

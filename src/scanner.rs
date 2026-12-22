@@ -6,6 +6,8 @@ use laravel::db::{self, col, values};
 use laravel::time::civil::{DateTime, datetime};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
+
 use sha1::{Digest, Sha1};
 
 use crate::cleanup::Filters;
@@ -80,7 +82,7 @@ pub fn parse_overview(line: &str, now: i64) -> Option<Header> {
 }
 
 /// A Unix time the way the tables store it (UTC).
-fn stored(when: i64) -> String {
+pub(crate) fn stored(when: i64) -> String {
     let time = laravel::time::Timestamp::from_second(when)
         .ok()
         .and_then(|t| t.in_tz("UTC").ok())
@@ -432,7 +434,11 @@ pub struct Settings {
     pub skip_junk_ratio: f64,
     pub limits: Limits,
     pub filters: Filters,
+    /// Told (last article read, first and last of this pull, headers in the last step).
+    pub progress: Progress,
 }
+
+pub type Progress = Arc<dyn Fn(u64, u64, u64, u64) + Send + Sync>;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -450,6 +456,7 @@ impl Default for Settings {
                 collection_max_days: 0,
             },
             filters: Filters::default(),
+            progress: Arc::new(|_, _, _, _| {}),
         }
     }
 }
@@ -611,6 +618,10 @@ pub async fn pull(
     let mut binaries = group.binaries_seen.unwrap_or(0);
     let batch = settings.batch.max(1);
     let mut next = start(pool, group, settings, first, last).await?;
+    let begin = next.unwrap_or(0);
+    if next.is_some() {
+        (settings.progress)(begin, begin, last, 0);
+    }
 
     while let Some(from) = next.filter(|&from| from <= last) {
         // One range per connection; they are saved in order, so the position only moves over saved headers.
@@ -623,7 +634,8 @@ pub async fn pull(
         let results = pool.overviews(&group.name, &ranges).await;
         for (&(_, to), lines) in ranges.iter().zip(results) {
             let lines = lines?;
-            headers += lines.len() as u64;
+            let lines_read = lines.len() as u64;
+            headers += lines_read;
             let now = laravel::time::Timestamp::now().as_second();
             let parsed: Vec<Header> = lines
                 .iter()
@@ -652,6 +664,7 @@ pub async fn pull(
                 Ok(())
             })
             .await?;
+            (settings.progress)(to, begin, last, lines_read);
             let junk = settings.skip_junk_after > 0
                 && seen >= settings.skip_junk_after
                 && (binaries as f64) < settings.skip_junk_ratio * seen as f64;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import "./styles.css";
+import "../../css/app.css";
 
 // Spotweb-like colour per Newznab parent category
 const CAT_STYLE = {

@@ -1,6 +1,7 @@
 //! Read side of the `releases` table that the Python application writes.
 
 use laravel::db::{self, col};
+use laravel::time::Timestamp;
 use laravel::time::civil::DateTime;
 
 use crate::newznab::Item;
@@ -139,14 +140,9 @@ async fn known_title(
     Ok(row.map(|r| search_name(&r.title)).filter(|t| !t.is_empty()))
 }
 
-/// Newest first: one page of releases and the number of matches.
-pub async fn search(
-    search: &Search,
-    limit: u64,
-    offset: u64,
-) -> laravel::Result<(Vec<Release>, u64)> {
+/// The releases that match a search.
+pub async fn query(search: &Search) -> laravel::Result<db::Builder> {
     let mut query = db::table("releases");
-
     let text = search.q.as_deref().unwrap_or_default();
     let words = match_query(text);
     if !words.is_empty() && schema::word_index_ready().await? {
@@ -210,24 +206,41 @@ pub async fn search(
         query = query.filter(col("posted").ge(since));
     }
 
+    Ok(query)
+}
+
+/// Matches, exact up to COUNT_CAP, and whether there are more.
+pub async fn count(query: db::Builder) -> laravel::Result<(u64, bool)> {
     #[derive(db::FromRow)]
     struct Id {
         #[allow(dead_code)]
         id: i64,
     }
-    let matches: Vec<Id> = query
-        .clone()
-        .select(["id"])
-        .limit(COUNT_CAP + 1)
-        .get()
-        .await?;
-    let total = (matches.len() as u64).min(COUNT_CAP);
+    let matches: Vec<Id> = query.select(["id"]).limit(COUNT_CAP + 1).get().await?;
+    let found = matches.len() as u64;
+    Ok((found.min(COUNT_CAP), found > COUNT_CAP))
+}
+
+/// Newest first: one page of releases and the number of matches.
+pub async fn search(
+    search: &Search,
+    limit: u64,
+    offset: u64,
+) -> laravel::Result<(Vec<Release>, u64)> {
+    let query = query(search).await?;
+    let (total, _) = count(query.clone()).await?;
     let rows = query
         .order_by(col("posted").desc())
         .limit(limit)
         .offset(offset)
         .get()
         .await?;
-
     Ok((rows, total))
+}
+
+/// The moment `days` ago, for `Search::since`.
+pub fn days_ago(days: i64) -> Option<DateTime> {
+    let seconds = days.min(100_000).checked_mul(86_400)?;
+    let then = Timestamp::from_second(Timestamp::now().as_second() - seconds).ok()?;
+    Some(then.in_tz("UTC").ok()?.datetime())
 }

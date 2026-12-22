@@ -2,10 +2,12 @@ site/
 __pycache__/
 *.pyc
 *.db
-frontend/node_modules/
-frontend/dist/
 .env
 .cache/
 
 # Rust build output
 /target/
+
+/public/build/
+/public/hot
+node_modules/

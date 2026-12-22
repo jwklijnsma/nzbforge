@@ -143,6 +143,36 @@ impl Nntp {
         }
     }
 
+    /// (name, first, last, status) of every group matching a wildcard pattern.
+    pub async fn list_active(
+        &mut self,
+        pattern: &str,
+    ) -> std::io::Result<Vec<(String, u64, u64, String)>> {
+        let (code, message) = self.command(&format!("LIST ACTIVE {pattern}")).await?;
+        if code != 215 {
+            return Err(fail(format!("LIST ACTIVE: {code} {message}")));
+        }
+        let mut groups = Vec::new();
+        let mut size = 0;
+        loop {
+            let line = self.line(MAX_REPLY - size).await?;
+            if line.trim_ascii_end() == b"." {
+                return Ok(groups);
+            }
+            size += line.len();
+            let line = String::from_utf8_lossy(&line);
+            let mut fields = line.split_whitespace();
+            if let (Some(name), Some(Ok(high)), Some(Ok(low)), Some(status)) = (
+                fields.next(),
+                fields.next().map(str::parse),
+                fields.next().map(str::parse),
+                fields.next(),
+            ) {
+                groups.push((name.to_string(), low, high, status.to_string()));
+            }
+        }
+    }
+
     /// The overview lines of an article range, plain or compressed. An empty range gives no lines.
     pub async fn xover(&mut self, from: u64, to: u64) -> std::io::Result<Vec<String>> {
         let (code, message) = self.command(&format!("XOVER {from}-{to}")).await?;

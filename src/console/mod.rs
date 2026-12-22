@@ -1,32 +1,15 @@
 //! The admin commands of `backend/app/cli.py`, and the header scanner.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use laravel::console::{Console, command};
 use laravel::db::{self, col, values};
 
-use crate::cleanup::{self, Filters};
-use crate::scanner::{self, Group, Limits, Settings};
+use crate::cleanup;
+use crate::maintenance;
+use crate::runtime::{self, Jobs, group_name_ok};
+use crate::scanner::Group;
 use crate::schema;
-use crate::usenet::nntp::{self, Connector, Pool};
-
-fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
-}
-
-fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
-    env(name).and_then(|v| v.parse().ok()).unwrap_or(default)
-}
-
-/// Group names go into NNTP commands: letters, digits and the punctuation real group names use.
-pub fn group_name_ok(name: &str) -> bool {
-    name.len() <= 255
-        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ".+_-".contains(c))
-}
 
 fn new_key() -> laravel::Result<String> {
     let mut bytes = [0u8; 16];
@@ -36,9 +19,91 @@ fn new_key() -> laravel::Result<String> {
 
 /// Create the tables and the search index when they are missing.
 #[command("db:init")]
-pub async fn init(console: &mut Console) -> laravel::Result<()> {
+pub async fn init(console: &mut Console) -> laravel::Result<u8> {
     schema::create().await?;
     console.success("The tables are there.");
+    if db::table("users").count().await? == 0 {
+        let chosen = runtime::env("ADMIN_KEY")
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        if let Some(problem) = chosen.as_deref().and_then(admin_key_problem) {
+            console.error(format!(
+                "ADMIN_KEY {problem}. Set a long random value (openssl rand -hex 16) or remove it."
+            ));
+            return Ok(1);
+        }
+        let generated = chosen.is_none();
+        let key = match chosen {
+            Some(key) => key,
+            None => new_key()?,
+        };
+        db::table("users")
+            .insert(values! { username: "admin", api_key: key.clone(), is_admin: true })
+            .await?;
+        // A generated key is shown once, here; one you chose is never written out.
+        if generated {
+            console.info(format!("Created the admin user, API key: {key}"));
+        } else {
+            console.info("Created the admin user with the API key from ADMIN_KEY.");
+        }
+    }
+    maintenance::tag_pending(5000).await?;
+    Ok(0)
+}
+
+/// Why ADMIN_KEY can't be the first admin's API key.
+pub fn admin_key_problem(key: &str) -> Option<&'static str> {
+    let lower = key.to_lowercase();
+    if key.len() < 12 {
+        Some("is shorter than 12 characters")
+    } else if ["change-me", "changeme", "replace-me", "your-key", "example"]
+        .iter()
+        .any(|placeholder| lower.starts_with(placeholder))
+    {
+        Some("is still the placeholder from the example file")
+    } else {
+        None
+    }
+}
+
+/// Add the provider's groups that match a pattern ("popular": the usual ones).
+#[command("import-groups")]
+pub async fn import_groups(
+    pattern: String,
+    /// Skip groups with fewer articles than this.
+    #[arg(long, default_value_t = 1)]
+    min_articles: u64,
+    /// Switch off every group that is not matched.
+    #[arg(long)]
+    only: bool,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    if !runtime::group_pattern_ok(&pattern) {
+        console.error("Not a valid group pattern.");
+        return Ok(1);
+    }
+    let Some(connector) = runtime::connector() else {
+        console.error("NNTP_HOST is not set.");
+        return Ok(1);
+    };
+    let (added, matched) = runtime::import_groups(&connector, &pattern, min_articles, only).await?;
+    console.info(format!("{matched} groups match, {added} new"));
+    Ok(0)
+}
+
+/// Run the current parser over the releases that are already there.
+#[command("reindex")]
+pub async fn reindex(
+    /// Only releases posted since this day (YYYY-MM-DD).
+    #[arg(long)]
+    since: Option<String>,
+    /// Only this category, e.g. 2000.
+    #[arg(long)]
+    category: Option<i64>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let (seen, changed) = maintenance::reindex(since, category).await?;
+    console.info(format!("{seen} releases, {changed} changed"));
     Ok(())
 }
 
@@ -108,96 +173,31 @@ pub async fn list(console: &mut Console) -> laravel::Result<()> {
     Ok(())
 }
 
-fn flag(name: &str, default: bool) -> bool {
-    env(name).map_or(default, |v| {
-        ["1", "true", "yes", "on"].contains(&v.trim().to_lowercase().as_str())
-    })
-}
-
-fn filters() -> Filters {
-    Filters {
-        adult: flag("IMPORT_ADULT", true),
-        skip_obfuscated: flag("SKIP_OBFUSCATED", false),
-        retention_days: env_or("RETENTION_DAYS", 0),
-    }
-}
-
-fn settings() -> Settings {
-    let default = Settings::default();
-    Settings {
-        batch: env_or("SCAN_BATCH", default.batch),
-        initial_articles: env_or("INITIAL_ARTICLES", default.initial_articles),
-        initial_days: env_or("INITIAL_DAYS", default.initial_days),
-        catch_up_days: env_or("CATCH_UP_DAYS", default.catch_up_days),
-        skip_stale_days: env_or("SKIP_STALE_DAYS", default.skip_stale_days),
-        skip_junk_after: env_or("SKIP_JUNK_AFTER", default.skip_junk_after),
-        skip_junk_ratio: env_or("SKIP_JUNK_RATIO", default.skip_junk_ratio),
-        limits: Limits {
-            min_completion: env_or("MIN_COMPLETION", default.limits.min_completion),
-            expire_days: env_or("EXPIRE_DAYS", default.limits.expire_days),
-            collection_max_days: env_or("COLLECTION_MAX_DAYS", default.limits.collection_max_days),
-        },
-        filters: filters(),
-    }
-}
-
-fn connector(host: String) -> Connector {
-    let port = env_or("NNTP_PORT", 563);
-    let tls = env("NNTP_SSL").is_none_or(|v| v == "1");
-    let user = env("NNTP_USER").unwrap_or_default();
-    let password = env("NNTP_PASS").unwrap_or_default();
-    let compress = flag("NNTP_COMPRESS", true);
-    Arc::new(move || {
-        let (host, user, password) = (host.clone(), user.clone(), password.clone());
-        Box::pin(async move {
-            let mut client = nntp::connect(&host, port, tls).await?;
-            client.login(&user, &password).await?;
-            if compress {
-                client.compress().await?;
-            }
-            Ok(client)
-        })
-    })
-}
-
 async fn pass(console: &mut Console) -> laravel::Result<bool> {
-    let Some(host) = env("NNTP_HOST") else {
+    let Some(connector) = runtime::connector() else {
         console.error("NNTP_HOST is not set.");
         return Ok(false);
     };
-    let settings = settings();
-    let groups: Vec<Group> = db::table("groups")
-        .filter(col("active").eq(true))
-        .order_by(col("name").asc())
-        .get()
-        .await?;
-    let mut pool = Pool::open(connector(host), env_or("NNTP_CONNECTIONS", 8).max(1)).await?;
-    let mut failed = false;
-    for group in groups {
-        match scanner::pull(&mut pool, &group, &settings).await {
-            Ok((headers, made)) => {
-                console.info(format!(
-                    "{}: {headers} headers, {made} releases",
-                    group.name
-                ));
-            }
-            Err(error) => {
-                failed = true;
-                console.error(format!("{}: {error}", group.name));
-                let message: String = error.to_string().chars().take(255).collect();
-                db::table("groups")
-                    .filter(col("id").eq(group.id))
-                    .update(values! { last_error: message })
-                    .await?;
-            }
-        }
+    let summary = runtime::pass(
+        connector,
+        runtime::settings(),
+        runtime::connections(),
+        None,
+        &Jobs::default(),
+    )
+    .await?;
+    console.info(format!(
+        "{} groups: {} headers, {} releases",
+        summary.groups, summary.headers, summary.releases
+    ));
+    for error in &summary.errors {
+        console.error(error.clone());
     }
-    pool.close().await;
-    Ok(!failed)
+    Ok(summary.errors.is_empty())
 }
 
 async fn clean(console: &mut Console) -> laravel::Result<()> {
-    let removed = cleanup::run(&filters()).await?;
+    let removed = runtime::clean().await?;
     console.info(format!(
         "cleanup: {} past retention, {} random names, {} adult",
         removed.retention, removed.obfuscated, removed.adult
@@ -235,6 +235,6 @@ pub async fn scan(
             }
             due = cleanup::next_run(&maintenance);
         }
-        tokio::time::sleep(Duration::from_secs(env_or("SCAN_INTERVAL", 300))).await;
+        tokio::time::sleep(Duration::from_secs(runtime::scan_interval())).await;
     }
 }

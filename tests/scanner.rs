@@ -1,8 +1,8 @@
 //! The scanner against a scripted news server and an in-memory database.
 
 use app::cleanup::{self, Filters, Removed, is_obfuscated};
-use app::console::group_name_ok;
 use app::releases::match_query;
+use app::runtime::group_name_ok;
 use app::scanner::{
     Group, Settings, Verdict, article_at, parse_date, parse_overview, pull, verdict,
 };

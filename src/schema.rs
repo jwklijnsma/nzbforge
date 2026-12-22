@@ -31,6 +31,19 @@ const TABLES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS ix_releases_posted ON releases (posted)",
     "CREATE INDEX IF NOT EXISTS ix_releases_category ON releases (category)",
     "CREATE INDEX IF NOT EXISTS ix_releases_searchname ON releases (searchname)",
+    "CREATE INDEX IF NOT EXISTS ix_releases_spot_msgid ON releases (spot_msgid)",
+    "CREATE TABLE IF NOT EXISTS spotnet_state (name VARCHAR(16) PRIMARY KEY, \"group\" VARCHAR(255) NOT NULL, \
+     last_article BIGINT NOT NULL, server_first BIGINT, server_last BIGINT, scanned_at DATETIME, \
+     last_error VARCHAR(255), found BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS spot_comments (id INTEGER PRIMARY KEY, msgid VARCHAR(255) NOT NULL UNIQUE, \
+     spot_msgid VARCHAR(255) NOT NULL, posted DATETIME NOT NULL, rating INTEGER NOT NULL, poster VARCHAR(255), \
+     spotter_id VARCHAR(32), body TEXT, verified BOOLEAN)",
+    "CREATE INDEX IF NOT EXISTS ix_spot_comments_spot_msgid ON spot_comments (spot_msgid)",
+    "CREATE TABLE IF NOT EXISTS spot_reports (id INTEGER PRIMARY KEY, msgid VARCHAR(255) NOT NULL UNIQUE, \
+     spot_msgid VARCHAR(255) NOT NULL, reporter VARCHAR(255) NOT NULL, keyword VARCHAR(32) NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS ix_spot_reports_spot_msgid ON spot_reports (spot_msgid)",
+    "CREATE TABLE IF NOT EXISTS spot_blocks (msgid VARCHAR(255) PRIMARY KEY, reason VARCHAR(64) NOT NULL, \
+     at DATETIME NOT NULL)",
 ];
 
 /// The word index of `backend/app/fts.py`. A database that already has releases but no index is left
