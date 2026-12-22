@@ -6,3 +6,6 @@ frontend/node_modules/
 frontend/dist/
 .env
 .cache/
+
+# Rust build output
+/target/
