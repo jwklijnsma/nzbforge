@@ -4,7 +4,7 @@ import "../../css/app.css";
 // Spotweb-like colour per Newznab parent category
 const CAT_STYLE = {
   1000: ["Console", "c-games"], 2000: ["Movie", "c-image"], 3000: ["Audio", "c-sound"], 4000: ["PC", "c-apps"],
-  5000: ["TV", "c-image"], 6000: ["XXX", "c-xxx"], 7000: ["Other", "c-other"],
+  5000: ["TV", "c-image"], 6000: ["XXX", "c-xxx"], 7000: ["Book", "c-books"], 8000: ["Other", "c-other"],
 };
 const RESOLUTIONS = ["2160p", "1080p", "720p", "576p", "480p"];
 const SOURCES = ["Remux", "BluRay", "WEB-DL", "WEBRip", "HDTV", "DVD"];
@@ -79,7 +79,7 @@ function SignIn({ onKey }) {
 }
 
 function CatBadge({ cat }) {
-  const [label, cls] = CAT_STYLE[parent(cat)] || CAT_STYLE[7000];
+  const [label, cls] = CAT_STYLE[parent(cat)] || CAT_STYLE[8000];
   return <span className={`cat ${cls}`}>{label}</span>;
 }
 
@@ -107,10 +107,10 @@ function Sidebar({ cats, f, set }) {
       <ul className="tree">
         <li><button className={!f.cat ? "on" : ""} onClick={() => set({ cat: "" })}>
           <span>All spots</span><span className="n">{cats?.total?.toLocaleString() ?? ""}</span></button></li>
-        {cats?.categories.filter((c) => c.count > 0 || [2000, 5000, 3000].includes(c.id)).map((c) => (
+        {cats?.categories.filter((c) => c.count > 0 || [2000, 5000, 3000, 7000].includes(c.id)).map((c) => (
           <li key={c.id}>
             <button className={String(f.cat) === String(c.id) ? "on" : ""} onClick={() => set({ cat: String(c.id) })}>
-              <span><span className={`dot ${(CAT_STYLE[c.id] || CAT_STYLE[7000])[1]}`} />{c.name}</span>
+              <span><span className={`dot ${(CAT_STYLE[c.id] || CAT_STYLE[8000])[1]}`} />{c.name}</span>
               <span className="n">{c.count.toLocaleString()}</span>
             </button>
             {c.subs.length > 0 && (String(f.cat).startsWith(String(c.id).slice(0, 1)) && f.cat !== "") && (
@@ -315,7 +315,7 @@ function SpotPanel({ api, apiKey, me, guid, onClose }) {
   return (
     <div className="scrim" onClick={onClose}>
       <aside className="panel" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Spot details">
-        <div className={`panelbar ${r ? (CAT_STYLE[parent(r.category)] || CAT_STYLE[7000])[1] : ""}`}>
+        <div className={`panelbar ${r ? (CAT_STYLE[parent(r.category)] || CAT_STYLE[8000])[1] : ""}`}>
           <span>{r ? r.category_name : "Spot"}</span>
           <button className="close" onClick={onClose} aria-label="Close">✕</button>
         </div>

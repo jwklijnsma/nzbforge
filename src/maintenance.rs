@@ -65,7 +65,7 @@ pub async fn tag_pending(limit: u64) -> laravel::Result<usize> {
         .await?;
     for row in &rows {
         write_details(row.id, &row.name).await?;
-        if row.category == 7000 {
+        if row.category == 8000 {
             let (category, _, _) = categorize(&row.name, &row.extensions());
             db::table("releases")
                 .filter(col("id").eq(row.id))

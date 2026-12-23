@@ -371,7 +371,7 @@ pub fn spot_category(category: i64, sub: &Subcats, title: &str) -> u32 {
             } else if z == 3 {
                 6000
             } else if z == 4 {
-                7000
+                8000
             } else {
                 let base = if z == 1 { 5000 } else { 2000 };
                 if has(sub, 'a', &[15]) || UHD.is_match(title) {
@@ -396,7 +396,7 @@ pub fn spot_category(category: i64, sub: &Subcats, title: &str) -> u32 {
             4030
         }
         3 => 4000,
-        _ => 7000,
+        _ => 8000,
     }
 }
 

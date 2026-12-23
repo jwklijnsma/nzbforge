@@ -130,7 +130,7 @@ pub fn classify(name: &str) -> Class {
     if MP3.is_match(name) {
         return (3010, None, None);
     }
-    (7000, None, None)
+    (8000, None, None)
 }
 
 regex!(DOTS, r"[._]+");
@@ -372,8 +372,8 @@ pub fn categorize(name: &str, exts: &BTreeSet<String>) -> Class {
     if XXX.is_match(name) {
         return (6000, None, None);
     }
-    if category == 7000 {
-        category = classify_extra(name, exts).unwrap_or(7000);
+    if category == 8000 {
+        category = classify_extra(name, exts).unwrap_or(8000);
     }
     (category, season, episode)
 }

@@ -30,7 +30,7 @@ impl Default for Filters {
 impl Filters {
     pub fn wanted(&self, name: &str, category: u32) -> bool {
         let adult = (6000..7000).contains(&category);
-        let random = (7000..8000).contains(&category) && is_obfuscated(name);
+        let random = (8000..9000).contains(&category) && is_obfuscated(name);
         (self.adult || !adult) && !(self.skip_obfuscated && random)
     }
 }
@@ -153,7 +153,7 @@ pub async fn run(filters: &Filters) -> laravel::Result<Removed> {
         removed.retention = sweep(Condition::Before(cut), |_| true).await?;
     }
     if filters.skip_obfuscated {
-        removed.obfuscated = sweep(Condition::Category(7000), |r| {
+        removed.obfuscated = sweep(Condition::Category(8000), |r| {
             r.spot_msgid.is_none() && is_obfuscated(&r.name)
         })
         .await?;

@@ -39,7 +39,8 @@ var categories = []struct {
 	{4000, "PC", subs(4030, "Mac", 4050, "Games")},
 	{5000, "TV", subs(5030, "SD", 5040, "HD", 5045, "UHD")},
 	{6000, "XXX", nil},
-	{7000, "Other", subs(7020, "Ebook")},
+	{7000, "Books", subs(7020, "Ebook")},
+	{8000, "Other", nil},
 }
 
 func subs(pairs ...any) (out []struct {
@@ -139,7 +140,7 @@ type release struct {
 }
 
 const columns = `guid, name, coalesce(group_name, ''), coalesce(poster, ''), CAST(posted AS TEXT), coalesce(size, 0),
-	coalesce(category, 7000), coalesce(files, 0), coalesce(grabs, 0), season, episode,
+	coalesce(category, 8000), coalesce(files, 0), coalesce(grabs, 0), season, episode,
 	tvdbid, tmdbid, year, imdbid, overview, poster_url, spot_msgid, rating`
 
 func (r *release) scan(row interface{ Scan(...any) error }, extra ...any) error {

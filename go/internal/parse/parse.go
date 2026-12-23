@@ -119,7 +119,7 @@ func classify(n string) Class {
 	case mp3Re.MatchString(n):
 		return Class{3010, -1, -1}
 	}
-	return Class{7000, -1, -1}
+	return Class{8000, -1, -1}
 }
 
 var (
@@ -277,7 +277,7 @@ func Categorize(name string, exts map[string]bool) Class {
 		return Class{6000, -1, -1}
 	}
 	c := classify(n)
-	if c.Category != 7000 {
+	if c.Category != 8000 {
 		return c
 	}
 	has := func(list ...string) bool { return slices.ContainsFunc(list, func(e string) bool { return exts[e] }) }

@@ -29,6 +29,8 @@ fn categories_are_named_with_their_parent() {
     assert_eq!(category_name(5040), "TV > HD");
     assert_eq!(category_name(5000), "TV");
     assert_eq!(category_name(5099), "TV > 5099");
+    assert_eq!(category_name(7020), "Books > Ebook");
+    assert_eq!(category_name(8000), "Other");
     assert_eq!(category_name(9000), "Other");
 }
 

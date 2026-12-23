@@ -2,7 +2,7 @@
 
 ![Spot list](img/spots.png)
 
-- **Category tree** with counts (Movies, TV, Audio, PC/Games, Console, Ebooks, XXX, Other), plus quick filters for
+- **Category tree** with counts (Movies, TV, Audio, PC/Games, Console, XXX, Books, Other), plus quick filters for
   language (Dutch audio or NL subs), resolution, source and age, and sorting by date, title, size, rating or grabs.
 - **Spot details parsed from the release name**: resolution, source (Remux/BluRay/WEB-DL/...), video codec, HDR/Dolby Vision,
   audio (TrueHD Atmos, DTS-HD MA, DD+ ...), language, subtitles, edition (Extended, Repack ...), release group.
