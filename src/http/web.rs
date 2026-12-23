@@ -138,7 +138,7 @@ struct Release {
 
 impl Release {
     fn summary(&self) -> Value {
-        let category = u32::try_from(self.category).unwrap_or(7000);
+        let category = u32::try_from(self.category).unwrap_or(8000);
         json!({
             "guid": self.guid, "name": self.name, "category": self.category,
             "category_name": newznab::category_name(category), "size": self.size,

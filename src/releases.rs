@@ -47,7 +47,7 @@ impl From<Release> for Item {
             poster: r.poster,
             posted: r.posted,
             size: r.size,
-            category: u32::try_from(r.category).unwrap_or(7000),
+            category: u32::try_from(r.category).unwrap_or(8000),
             files: r.files,
             grabs: r.grabs,
             season: r.season,

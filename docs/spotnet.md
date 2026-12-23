@@ -56,7 +56,7 @@ Spotnet's categories are mapped to Newznab categories the way Spotweb's own Newz
 |---|---|
 | Image, type film | Movies, SD / HD / UHD from the format (DivX, x264, Blu-ray, UHD, ...) |
 | Image, type series | TV, SD / HD / UHD |
-| Image, type book (ePub, PDF) | Other > Ebook |
+| Image, type book (ePub, PDF) | Books > Ebook |
 | Image, type erotica | XXX |
 | Sound | Audio: MP3, Lossless (FLAC, WAV, APE, ...) or Audiobook |
 | Games | PC > Games for Windows, Mac and Linux, PC for phones, Console for the rest |

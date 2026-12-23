@@ -21,7 +21,8 @@ pub const CATEGORIES: &[Category] = &[
     (4000, "PC", &[(4030, "Mac"), (4050, "Games")]),
     (5000, "TV", &[(5030, "SD"), (5040, "HD"), (5045, "UHD")]),
     (6000, "XXX", &[]),
-    (7000, "Other", &[(7020, "Ebook")]),
+    (7000, "Books", &[(7020, "Ebook")]),
+    (8000, "Other", &[]),
 ];
 
 /// One release as it appears in a result list.

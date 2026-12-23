@@ -239,7 +239,7 @@ database to SQLite.
 ## Add to Prowlarr
 Indexers > Add > **Generic Newznab**. URL `http://<host>:8000`, API path `/api`, API key of the user you made for it (`nzbforge create-user prowlarr`).
 Categories: 1000 Console, 2000 Movies (2030 SD, 2040 HD, 2045 UHD), 3000 Audio (3010 MP3, 3030 Audiobook, 3040 Lossless),
-4000 PC (4030 Mac, 4050 Games), 5000 TV (5030 SD, 5040 HD, 5045 UHD), 6000 XXX, 7000 Other (7020 Ebook).
+4000 PC (4030 Mac, 4050 Games), 5000 TV (5030 SD, 5040 HD, 5045 UHD), 6000 XXX, 7000 Books (7020 Ebook), 8000 Other.
 Use `nzbforge create-user NAME` for more keys.
 Behind a reverse proxy on another machine, set `FORWARDED_ALLOW_IPS` so NZB links get the right host.
 
@@ -290,7 +290,7 @@ pipeline, 38,000 headers/s after. Past that the limit is CPU (parsing + saving r
 ## Spotweb-style interface
 ![Spot list](docs/img/spots.png)
 
-- **Category tree** with counts (Movies, TV, Audio, PC/Games, Console, Ebooks, XXX, Other), plus quick filters for
+- **Category tree** with counts (Movies, TV, Audio, PC/Games, Console, XXX, Books, Other), plus quick filters for
   language (Dutch audio or NL subs), resolution, source and age, and sorting by date, title, size, rating or grabs.
 - **Spot details parsed from the release name**: resolution, source (Remux/BluRay/WEB-DL/...), video codec, HDR/Dolby Vision,
   audio (TrueHD Atmos, DTS-HD MA, DD+ ...), language, subtitles, edition (Extended, Repack ...), release group.

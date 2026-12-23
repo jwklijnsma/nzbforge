@@ -145,6 +145,8 @@ pub async fn create() -> laravel::Result<()> {
         statement(sql).await?;
     }
     add_missing_columns().await?;
+    // "Other" was 7000 before Books got that number. Ebooks are 7020, so a plain 7000 is always old.
+    statement("UPDATE releases SET category = 8000 WHERE category = 7000").await?;
     for sql in TABLES.iter().filter(|sql| !is_table(sql)) {
         statement(sql).await?;
     }

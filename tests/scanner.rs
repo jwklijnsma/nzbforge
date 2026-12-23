@@ -283,7 +283,7 @@ fn only_whole_random_names_are_obfuscated() {
     };
     assert!(filters.wanted("Some.Movie.2024", 2000));
     assert!(!filters.wanted("Anything", 6000));
-    assert!(!filters.wanted("0123456789abcdef0123456789abcdef", 7010));
+    assert!(!filters.wanted("0123456789abcdef0123456789abcdef", 8010));
 }
 
 async fn add_group() -> laravel::Result<()> {
@@ -357,7 +357,7 @@ async fn cleanup_removes_old_adult_and_random_releases(_app: Application) -> lar
         (
             4,
             "0123456789abcdef0123456789abcdef",
-            7000,
+            8000,
             "2999-01-01 00:00:00.000000",
         ),
     ] {
@@ -390,5 +390,28 @@ async fn cleanup_removes_old_adult_and_random_releases(_app: Application) -> lar
     assert!(cleanup::next_run("04:30").is_some());
     assert!(cleanup::next_run("").is_none());
     assert!(cleanup::next_run("25:00").is_none());
+    Ok(())
+}
+
+#[laravel::test(app = application)]
+async fn old_other_category_moves_from_7000_to_8000(_app: Application) -> laravel::Result<()> {
+    schema::create().await?;
+    for (id, category) in [(1, 7000), (2, 7020)] {
+        db::table("releases")
+            .insert(db::values! {
+                id: id, guid: id.to_string(), name: "n", searchname: "n", poster: "p",
+                size: 1, files: 1, posted: "2999-01-01 00:00:00.000000", category: category,
+                group_name: "alt.test", grabs: 0, files_data: "[]",
+            })
+            .await?;
+    }
+
+    schema::create().await?;
+
+    let left: Vec<i64> = db::table("releases")
+        .order_by("id")
+        .pluck("category")
+        .await?;
+    assert_eq!(left, [8000, 7020]);
     Ok(())
 }

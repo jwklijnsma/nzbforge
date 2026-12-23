@@ -19,7 +19,7 @@ Run it now from the Admin API or the command line:
 ```bash
 nzbforge cleanup                    # retention, junk, tidying
 nzbforge reindex                    # current parser over existing releases
-nzbforge reindex --since=2026-11-01 --category=7000
+nzbforge reindex --since=2026-11-01 --category=8000
 ```
 
 API (admin key): `POST /web/maintenance/cleanup`, `POST /web/maintenance/reindex?since=…&category=…`,
