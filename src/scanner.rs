@@ -112,6 +112,9 @@ fn file_map(value: Value) -> BTreeMap<String, FileData> {
     serde_json::from_value(value).unwrap_or_default()
 }
 
+/// Posts looked up or inserted by one statement.
+const ROWS: usize = 500;
+
 /// Store a batch of headers. A new post gets one row; later batches add a chunk with only the new parts.
 /// Run it inside a transaction.
 pub async fn ingest(group_id: i64, headers: Vec<Header>) -> laravel::Result<()> {
@@ -121,13 +124,25 @@ pub async fn ingest(group_id: i64, headers: Vec<Header>) -> laravel::Result<()> 
         posts.entry(key).or_default().push(header);
     }
 
-    for ((poster, base), headers) in posts {
-        let existing: Option<Collection> = db::table("collections")
+    // One lookup and one insert per few hundred posts: a statement per post was most of the pull.
+    let bases: Vec<String> = posts.keys().map(|(_, base)| base.clone()).collect();
+    let mut known_posts: HashMap<(String, String), Collection> = HashMap::new();
+    for chunk in bases.chunks(ROWS) {
+        let found: Vec<Collection> = db::table("collections")
             .filter(col("group_id").eq(group_id))
-            .filter(col("base").eq(base.clone()))
-            .filter(col("poster").eq(poster.clone()))
-            .first()
+            .filter(col("base").is_in(chunk.to_vec()))
+            .get()
             .await?;
+        known_posts.extend(
+            found
+                .into_iter()
+                .map(|c| ((c.poster.clone(), c.base.clone()), c)),
+        );
+    }
+    let mut rows = Vec::new();
+
+    for ((poster, base), headers) in posts {
+        let existing = known_posts.remove(&(poster.clone(), base.clone()));
         let mut added: BTreeMap<String, FileData> = BTreeMap::new();
         let mut set_total = headers.iter().find_map(|h| h.subject.set_total);
         let mut newest = headers.iter().map(|h| h.when).max().unwrap_or(0);
@@ -143,8 +158,7 @@ pub async fn ingest(group_id: i64, headers: Vec<Header>) -> laravel::Result<()> 
 
         let Some(old) = existing else {
             let files: BTreeMap<&String, u64> = added.iter().map(|(n, f)| (n, f.total)).collect();
-            db::table("collections")
-                .insert(values! {
+            rows.push(values! {
                     group_id: group_id,
                     poster: poster,
                     base: base,
@@ -154,8 +168,12 @@ pub async fn ingest(group_id: i64, headers: Vec<Header>) -> laravel::Result<()> 
                     data: serde_json::to_string(&added)?,
                     files: serde_json::to_string(&files)?,
                     have: new_parts,
-                })
-                .await?;
+            });
+            if rows.len() == ROWS {
+                db::table("collections")
+                    .insert(std::mem::take(&mut rows))
+                    .await?;
+            }
             continue;
         };
 
@@ -197,6 +215,9 @@ pub async fn ingest(group_id: i64, headers: Vec<Header>) -> laravel::Result<()> 
                 have: have + fresh,
             })
             .await?;
+    }
+    if !rows.is_empty() {
+        db::table("collections").insert(rows).await?;
     }
     Ok(())
 }
@@ -283,14 +304,6 @@ async fn make_release(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let exists = db::table("releases")
-        .filter(col("guid").eq(guid.clone()))
-        .count()
-        .await?;
-    if exists > 0 {
-        return Ok(false);
-    }
-
     let mut size = 0;
     let mut main_files = 0;
     let mut data = Vec::new();
@@ -314,8 +327,9 @@ async fn make_release(
     }
     let (title, year) = extract_title(base);
     let info = release_info(base);
-    db::table("releases")
-        .insert(values! {
+    // A release that is already there (the same guid) is left as it is.
+    let inserted = db::table("releases")
+        .insert_or_ignore(values! {
             guid: guid,
             name: base.clone(),
             searchname: search_name(base),
@@ -343,7 +357,7 @@ async fn make_release(
             info_at: stored(laravel::time::Timestamp::now().as_second()),
         })
         .await?;
-    Ok(true)
+    Ok(inserted > 0)
 }
 
 /// Turn complete collections of a group into releases and drop stale ones. Returns the releases made.
@@ -353,7 +367,6 @@ pub async fn finalize(
     pulled_to: i64,
     settings: &Settings,
 ) -> laravel::Result<u64> {
-    let limits = &settings.limits;
     let now = laravel::time::Timestamp::now().as_second();
     let mut made = 0;
     let mut after = 0;
@@ -369,47 +382,70 @@ pub async fn finalize(
             return Ok(made);
         };
         after = last.id;
-        for mut collection in page {
-            debug_assert_eq!(collection.group_id, group_id);
-            let data = std::mem::take(&mut collection.data);
-            let totals: BTreeMap<String, u64> = collection
-                .files
-                .take()
-                .and_then(|f| serde_json::from_value(f).ok())
-                .unwrap_or_else(|| {
-                    file_map(data.clone())
-                        .into_iter()
-                        .map(|(n, f)| (n, f.total))
-                        .collect()
-                });
-            let updated = unix(collection.updated)?;
-            let verdict = verdict(
-                now - updated,
-                pulled_to - updated,
-                collection.have.unwrap_or(0).max(0) as u64,
-                totals.values().sum(),
-                totals.len() as u64,
-                collection.set_total.map(|t| t as u64),
-                limits,
-            );
-            if verdict == Verdict::Wait {
-                continue;
-            }
-            if verdict == Verdict::Ready {
-                let files = collection_parts(collection.id, data).await?;
-                made +=
-                    u64::from(make_release(&collection, group, files, &settings.filters).await?);
-            }
-            db::table("collection_chunks")
-                .filter(col("collection_id").eq(collection.id))
-                .delete()
-                .await?;
-            db::table("collections")
-                .filter(col("id").eq(collection.id))
-                .delete()
-                .await?;
-        }
+        // One commit for the whole page: a commit per release was slow on large pulls.
+        let mut pending = Some(page);
+        made += db::transaction(async |_| {
+            let page = pending.take().unwrap_or_default();
+            finalize_page(page, group_id, group, pulled_to, settings, now).await
+        })
+        .await?;
     }
+}
+
+async fn finalize_page(
+    page: Vec<Collection>,
+    group_id: i64,
+    group: &str,
+    pulled_to: i64,
+    settings: &Settings,
+    now: i64,
+) -> laravel::Result<u64> {
+    let limits = &settings.limits;
+    let mut made = 0;
+    let mut done = Vec::new();
+    for mut collection in page {
+        debug_assert_eq!(collection.group_id, group_id);
+        let data = std::mem::take(&mut collection.data);
+        let totals: BTreeMap<String, u64> = collection
+            .files
+            .take()
+            .and_then(|f| serde_json::from_value(f).ok())
+            .unwrap_or_else(|| {
+                file_map(data.clone())
+                    .into_iter()
+                    .map(|(n, f)| (n, f.total))
+                    .collect()
+            });
+        let updated = unix(collection.updated)?;
+        let verdict = verdict(
+            now - updated,
+            pulled_to - updated,
+            collection.have.unwrap_or(0).max(0) as u64,
+            totals.values().sum(),
+            totals.len() as u64,
+            collection.set_total.map(|t| t as u64),
+            limits,
+        );
+        if verdict == Verdict::Wait {
+            continue;
+        }
+        if verdict == Verdict::Ready {
+            let files = collection_parts(collection.id, data).await?;
+            made += u64::from(make_release(&collection, group, files, &settings.filters).await?);
+        }
+        done.push(collection.id);
+    }
+    for ids in done.chunks(ROWS) {
+        db::table("collection_chunks")
+            .filter(col("collection_id").is_in(ids.to_vec()))
+            .delete()
+            .await?;
+        db::table("collections")
+            .filter(col("id").is_in(ids.to_vec()))
+            .delete()
+            .await?;
+    }
+    Ok(made)
 }
 
 #[derive(db::FromRow)]
@@ -599,6 +635,15 @@ async fn start(
     }))
 }
 
+/// At most one range of `batch` articles per connection, from `from` on.
+fn window(from: u64, last: u64, batch: u64, connections: usize) -> Vec<(u64, u64)> {
+    (0..connections as u64)
+        .map(|i| from + i * batch)
+        .take_while(|&a| a <= last)
+        .map(|a| (a, last.min(a + batch - 1)))
+        .collect()
+}
+
 /// Read a group from where it was left to its newest article, then build its releases.
 pub async fn pull(
     pool: &mut Pool,
@@ -631,19 +676,26 @@ pub async fn pull(
 
     let mut made = 0;
     let mut built = std::time::Instant::now();
+    let mut ahead = None;
     while let Some(from) = next.filter(|&from| from <= last) {
         if built.elapsed() >= settings.postprocess_every && pulled_to > 0 {
             made += finalize(group_id, &group.name, pulled_to, settings).await?;
             built = std::time::Instant::now();
         }
         // One range per connection; they are saved in order, so the position only moves over saved headers.
-        let ranges: Vec<(u64, u64)> = (0..pool.size() as u64)
-            .map(|i| from + i * batch)
-            .take_while(|&a| a <= last)
-            .map(|a| (a, last.min(a + batch - 1)))
-            .collect();
+        let (ranges, fetching) = ahead.take().unwrap_or_else(|| {
+            let ranges = window(from, last, batch, pool.size());
+            let fetching = pool.start_overviews(&group.name, &ranges);
+            (ranges, fetching)
+        });
         next = ranges.last().map(|&(_, to)| to + 1);
-        let results = pool.overviews(&group.name, &ranges).await;
+        let results = pool.finish(fetching).await;
+        // Ask for the next ranges now, so they arrive while these are being saved.
+        ahead = next.filter(|&a| a <= last).map(|a| {
+            let ranges = window(a, last, batch, pool.size());
+            let fetching = pool.start_overviews(&group.name, &ranges);
+            (ranges, fetching)
+        });
         for (&(_, to), lines) in ranges.iter().zip(results) {
             let lines = lines?;
             let lines_read = lines.len() as u64;

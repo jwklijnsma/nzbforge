@@ -362,6 +362,19 @@ fn retries() -> u32 {
     number("NNTP_RETRIES", 4).clamp(1, 100) as u32
 }
 
+type Fetched = (Option<Nntp>, std::io::Result<Vec<String>>);
+
+/// Overview requests that are under way. Dropping it stops them and closes their connections.
+pub struct Fetching(Vec<tokio::task::JoinHandle<Fetched>>);
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
 /// The connections of one pass. Overview ranges are fetched side by side, one per connection.
 pub struct Pool {
     connector: Connector,
@@ -481,21 +494,37 @@ impl Pool {
         ranges: &[(u64, u64)],
         latin1: bool,
     ) -> Vec<std::io::Result<Vec<String>>> {
-        let tasks: Vec<_> = ranges
-            .iter()
-            .map(|&range| {
-                let client = self.idle.pop();
-                tokio::spawn(fetch(
-                    self.connector.clone(),
-                    client,
-                    group.to_string(),
-                    range,
-                    latin1,
-                ))
-            })
-            .collect();
-        let mut results = Vec::with_capacity(tasks.len());
-        for task in tasks {
+        let fetching = self.start(group, ranges, latin1);
+        self.finish(fetching).await
+    }
+
+    /// `overviews` without waiting for the replies; `finish` collects them.
+    pub fn start_overviews(&mut self, group: &str, ranges: &[(u64, u64)]) -> Fetching {
+        self.start(group, ranges, false)
+    }
+
+    fn start(&mut self, group: &str, ranges: &[(u64, u64)], latin1: bool) -> Fetching {
+        Fetching(
+            ranges
+                .iter()
+                .map(|&range| {
+                    let client = self.idle.pop();
+                    tokio::spawn(fetch(
+                        self.connector.clone(),
+                        client,
+                        group.to_string(),
+                        range,
+                        latin1,
+                    ))
+                })
+                .collect(),
+        )
+    }
+
+    /// The replies, in the order asked. The connections go back to the pool.
+    pub async fn finish(&mut self, mut fetching: Fetching) -> Vec<std::io::Result<Vec<String>>> {
+        let mut results = Vec::with_capacity(fetching.0.len());
+        for task in &mut fetching.0 {
             match task.await {
                 Ok((client, result)) => {
                     self.idle.extend(client);
