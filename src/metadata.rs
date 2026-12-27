@@ -571,35 +571,28 @@ pub async fn fetch_nfos(pool: &mut Pool, limit: usize) -> laravel::Result<u64> {
     #[derive(db::FromRow)]
     struct Unread {
         id: i64,
-        files_data: Value,
+        segment: Option<String>,
     }
-    let rows: Vec<Unread> = db::table("releases")
-        .select(["id", "files_data"])
-        .filter(col("nfo_at").is_null())
-        .order_by(col("posted").desc())
-        .limit(limit as u64 * 5)
-        .get()
+    // SQLite picks the one message id out of each part list, so the lists never come into memory.
+    let rows: Vec<Unread> = db::default_connection()?
+        .query(
+            "SELECT id, (SELECT CAST(json_extract(f.value, '$.parts[0][1]') AS TEXT) \
+             FROM json_each(files_data) f \
+             WHERE lower(json_extract(f.value, '$.name')) LIKE '%.nfo' LIMIT 1) AS segment \
+             FROM releases WHERE nfo_at IS NULL ORDER BY posted DESC LIMIT ?",
+        )
+        .bind(limit as i64 * 5)
+        .select_as()
         .await?;
     let (mut ids, mut segments, mut without) = (Vec::new(), Vec::new(), Vec::new());
     for row in rows {
         if ids.len() >= limit {
             break;
         }
-        let segment = row
-            .files_data
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|f| {
-                f["name"]
-                    .as_str()
-                    .is_some_and(|n| n.to_lowercase().ends_with(".nfo"))
-            })
-            .and_then(|f| f["parts"][0][1].as_str());
-        match segment {
+        match row.segment {
             Some(segment) => {
                 ids.push(row.id);
-                segments.push(segment.to_string());
+                segments.push(segment);
             }
             None => without.push(row.id),
         }

@@ -6,7 +6,6 @@ use laravel::db::{self, col};
 use laravel::http::Request;
 
 use crate::config::Api;
-use serde_json::Value;
 
 use crate::releases::{self, Release, Search};
 use crate::usenet::nzb;
@@ -90,27 +89,20 @@ async fn user_exists(apikey: &str) -> laravel::Result<bool> {
 }
 
 /// A spot that was never downloaded gets its NZB now. When that fails the release stays without one.
-async fn with_nzb(release: Release, guid: &str) -> laravel::Result<Release> {
-    let has_files = release
-        .files_data
-        .as_ref()
-        .and_then(Value::as_array)
-        .is_some_and(|files| !files.is_empty());
-    if has_files {
-        return Ok(release);
+async fn with_nzb(release: Release, guid: &str) -> laravel::Result<(Release, Vec<nzb::File>)> {
+    let files = releases::files(release.id).await?;
+    if !files.is_empty() {
+        return Ok((release, files));
     }
     if let Err(problem) = spotnet::ensure_nzb(release.id, runtime::connector()).await {
         tracing::warn!("spot NZB {guid}: {problem}");
-        return Ok(release);
+        return Ok((release, files));
     }
-    Ok(releases::find(guid).await?.unwrap_or(release))
+    let files = releases::files(release.id).await?;
+    Ok((releases::find(guid).await?.unwrap_or(release), files))
 }
 
-async fn grab(release: Release) -> laravel::Result<Response> {
-    let files: Vec<nzb::File> = release
-        .files_data
-        .and_then(|data| serde_json::from_value(data).ok())
-        .unwrap_or_default();
+async fn grab(release: Release, files: Vec<nzb::File>) -> laravel::Result<Response> {
     if files.is_empty() {
         return Ok(error(300, "NZB not available"));
     }
@@ -173,8 +165,9 @@ pub async fn newznab(config: Section<Api>, request: Request) -> laravel::Result<
                 return Ok(error(300, "No such item"));
             };
             if t == "get" {
-                let release = with_nzb(release, p.id.as_deref().unwrap_or_default()).await?;
-                grab(release).await
+                let (release, files) =
+                    with_nzb(release, p.id.as_deref().unwrap_or_default()).await?;
+                grab(release, files).await
             } else {
                 Ok(xml(newznab::rss(&[release.into()], 1, 0, base, apikey)))
             }

@@ -2,7 +2,7 @@
 
 use app::cleanup::{self, Filters, Removed, is_obfuscated};
 use app::releases::match_query;
-use app::runtime::group_name_ok;
+use app::runtime::{group_name_ok, memory_limit};
 use app::scanner::{
     Group, Settings, Verdict, article_at, parse_date, parse_overview, pull, verdict,
 };
@@ -67,6 +67,12 @@ async fn serve(stream: DuplexStream, lines: Vec<String>) {
                 _ => Ending::Dot,
             });
             "290 ok\r\n".to_string()
+        } else if command.starts_with("BODY <nfo@x>") {
+            // "hello", yEnc encoded.
+            let body = b"222 body\r\n=ybegin line=128 size=5 name=a.nfo\r\n\x92\x8f\x96\x96\x99\r\n=yend size=5\r\n.\r\n";
+            stream.write_all(body).await.unwrap();
+            command.clear();
+            continue;
         } else {
             "500 what\r\n".to_string()
         };
@@ -413,5 +419,83 @@ async fn old_other_category_moves_from_7000_to_8000(_app: Application) -> larave
         .pluck("category")
         .await?;
     assert_eq!(left, [8000, 7020]);
+    Ok(())
+}
+
+#[test]
+fn the_memory_there_is_comes_from_the_computer_or_its_container() {
+    let meminfo = "MemTotal:        2048000 kB\nMemFree:          100000 kB\n";
+    assert_eq!(memory_limit(meminfo, "max\n"), Some(2_048_000 * 1024));
+    assert_eq!(memory_limit(meminfo, "268435456\n"), Some(268_435_456));
+    assert_eq!(memory_limit(meminfo, ""), Some(2_048_000 * 1024));
+    // Not Linux: unknown, so nothing changes.
+    assert_eq!(memory_limit("", ""), None);
+}
+
+/// One release per (guid, name, category, files).
+async fn releases(rows: &[(&str, &str, i64, &str)]) -> laravel::Result<()> {
+    for &(guid, name, category, files) in rows {
+        db::table("releases")
+            .insert(db::values! {
+                guid: guid,
+                name: name,
+                searchname: name,
+                group_name: "alt.test",
+                poster: "p",
+                posted: "2026-01-05 10:00:00.000000",
+                size: 1,
+                category: category,
+                files: 1,
+                grabs: 0,
+                files_data: files,
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+#[laravel::test(app = application)]
+async fn the_nfo_of_a_release_is_found_in_its_part_list() -> laravel::Result<()> {
+    schema::create().await?;
+    releases(&[
+        (
+            "with",
+            "With",
+            8000,
+            r#"[{"name":"a.rar","total":1,"parts":[[1,"rar@x",9]]},{"name":"A.NFO","total":1,"parts":[[1,"nfo@x",5]]}]"#,
+        ),
+        ("without", "Without", 8000, r#"[{"name":"b.rar","total":1,"parts":[[1,"b@x",9]]}]"#),
+        ("spot", "Spot", 8000, "[]"),
+    ])
+    .await?;
+    let mut pool = pool(vec![line(1, "x")], 1).await;
+    assert_eq!(app::metadata::fetch_nfos(&mut pool, 10).await?, 1);
+    let nfo: Vec<Option<String>> = db::table("releases").order_by("id").pluck("nfo").await?;
+    assert_eq!(nfo, [Some("hello".to_string()), None, None]);
+    // All three were looked at: nothing is left for the next pass.
+    let left = db::table("releases").filter(col("nfo_at").is_null());
+    assert_eq!(left.count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test(app = application)]
+async fn a_reindex_looks_at_the_kinds_of_files() -> laravel::Result<()> {
+    schema::create().await?;
+    releases(&[
+        (
+            "book",
+            "Some Writer - Some Title",
+            8000,
+            r#"[{"name":"cover.jpg","total":1,"parts":[]},{"name":"title.epub","total":1,"parts":[]}]"#,
+        ),
+        ("other", "Some Thing", 8000, "[]"),
+    ])
+    .await?;
+    assert_eq!(app::maintenance::reindex(None, None).await?.0, 2);
+    let categories: Vec<i64> = db::table("releases")
+        .order_by("id")
+        .pluck("category")
+        .await?;
+    assert_eq!(categories, [7020, 8000]);
     Ok(())
 }

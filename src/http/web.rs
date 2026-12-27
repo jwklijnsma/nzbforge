@@ -91,7 +91,51 @@ fn iso(time: DateTime) -> String {
     time.strftime("%Y-%m-%dT%H:%M:%S").to_string() + "Z"
 }
 
-#[derive(db::FromRow, Clone)]
+/// The columns of `Release`, without the part list: see `releases::files`.
+const COLUMNS: [&str; 40] = [
+    "id",
+    "guid",
+    "name",
+    "group_name",
+    "poster",
+    "posted",
+    "size",
+    "category",
+    "files",
+    "grabs",
+    "season",
+    "episode",
+    "title",
+    "meta_title",
+    "year",
+    "imdbid",
+    "tvdbid",
+    "tmdbid",
+    "overview",
+    "poster_url",
+    "rating",
+    "nfo",
+    "genres",
+    "website",
+    "resolution",
+    "source",
+    "video_codec",
+    "hdr",
+    "audio",
+    "languages",
+    "subtitles",
+    "edition",
+    "release_group",
+    "spot_msgid",
+    "spot_tag",
+    "spot_description",
+    "spotter_id",
+    "spot_comments",
+    "spot_rating",
+    "spot_reports",
+];
+
+#[derive(db::FromRow)]
 struct Release {
     id: i64,
     guid: String,
@@ -133,7 +177,6 @@ struct Release {
     spot_comments: Option<i64>,
     spot_rating: Option<f64>,
     spot_reports: Option<i64>,
-    files_data: Option<Value>,
 }
 
 impl Release {
@@ -155,17 +198,11 @@ impl Release {
             "spot_reports": self.spot_reports, "spot_tag": self.spot_tag,
         })
     }
-
-    fn nzb_files(&self) -> Vec<nzb::File> {
-        self.files_data
-            .clone()
-            .and_then(|data| serde_json::from_value(data).ok())
-            .unwrap_or_default()
-    }
 }
 
 async fn release(guid: &str) -> Result<Release, Fail> {
     let found: Option<Release> = db::table("releases")
+        .select(COLUMNS)
         .filter(col("guid").eq(guid.to_string()))
         .first()
         .await?;
@@ -257,6 +294,7 @@ pub async fn search(config: Section<Api>, request: Request) -> Reply {
         col(column).desc()
     });
     let rows: Vec<Release> = query
+        .select(COLUMNS)
         .order_by(col("posted").desc())
         .limit(number(&p.limit).map_or(50, |n| n.clamp(1, 200)) as u64)
         .offset(number(&p.offset).map_or(0, |n| n.clamp(0, 1_000_000_000)) as u64)
@@ -340,8 +378,8 @@ pub async fn show(config: Section<Api>, Params(guid): Params<String>, request: R
             })
         })
         .collect();
-    let files: Vec<Value> = r
-        .nzb_files()
+    let files: Vec<Value> = releases::files(r.id)
+        .await?
         .iter()
         .map(|file| {
             let size: i64 = file.parts.iter().filter_map(|part| part.2.as_i64()).sum();
@@ -371,7 +409,8 @@ pub async fn send(
 ) -> Reply {
     user(&config, &request).await?;
     let mut r = release(&guid).await?;
-    if r.spot_msgid.is_some() && r.nzb_files().is_empty() {
+    let mut files = releases::files(r.id).await?;
+    if r.spot_msgid.is_some() && files.is_empty() {
         // A spot's NZB is downloaded the first time it is wanted.
         if let Err(problem) = spotnet::ensure_nzb(r.id, runtime::connector()).await {
             return fail(
@@ -380,8 +419,8 @@ pub async fn send(
             );
         }
         r = release(&guid).await?;
+        files = releases::files(r.id).await?;
     }
-    let files = r.nzb_files();
     if files.is_empty() {
         return fail(StatusCode::BAD_GATEWAY, "NZB not available");
     }

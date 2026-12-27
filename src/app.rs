@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use laravel::Application;
 use laravel::config::database::{ConnectionConfig, Source};
+use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::inertia;
 use laravel::prelude::*;
@@ -75,17 +76,35 @@ fn database(config: &mut laravel::config::Config) {
         return;
     }
     *url = sqlite_url(url);
+    // The cache is per connection. The system keeps the file in memory too, while there is room.
+    let cache = runtime::env_or("DB_CACHE_MB", 32_u32).clamp(1, 4096) * 1024;
+    let sorting = if runtime::low_memory() {
+        "PRAGMA temp_store=FILE"
+    } else {
+        "PRAGMA temp_store=MEMORY"
+    };
     for sql in [
         // The scanner and the web requests share the file.
         "PRAGMA busy_timeout=30000",
         "PRAGMA synchronous=NORMAL",
-        "PRAGMA cache_size=-131072",
-        "PRAGMA temp_store=MEMORY",
+        sorting,
         "PRAGMA journal_size_limit=536870912",
     ] {
-        *connection =
-            std::mem::replace(connection, ConnectionConfig::new("sqlite::memory:")).initialize(sql);
+        initialize(connection, sql);
     }
+    // `cache` is a number.
+    initialize(
+        connection,
+        db::AssertSqlSafe(format!("PRAGMA cache_size=-{cache}")),
+    );
+    if runtime::low_memory() {
+        connection.max_connections = runtime::env_or("DB_MAX_CONNECTIONS", 3);
+    }
+}
+
+fn initialize(connection: &mut ConnectionConfig, sql: impl db::SqlSafeStr) {
+    *connection =
+        std::mem::replace(connection, ConnectionConfig::new("sqlite::memory:")).initialize(sql);
 }
 
 /// `sqlite:///file` is relative to the working directory, as SQLAlchemy reads it, and a file that

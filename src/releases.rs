@@ -6,6 +6,7 @@ use laravel::time::civil::DateTime;
 
 use crate::newznab::Item;
 use crate::schema;
+use crate::usenet::nzb;
 use crate::usenet::parser::search_name;
 
 /// Characters of a search text, and words of it, that are used.
@@ -13,6 +14,30 @@ const MAX_QUERY: usize = 200;
 const MAX_TERMS: usize = 12;
 /// Totals are exact up to this many matches.
 const COUNT_CAP: u64 = 10_000;
+
+/// The columns of `Release`. The part list (`files_data`) is left out: it is megabytes for a large
+/// release, and a page of results would hold a hundred of them.
+const COLUMNS: [&str; 19] = [
+    "id",
+    "guid",
+    "name",
+    "group_name",
+    "poster",
+    "posted",
+    "size",
+    "category",
+    "files",
+    "grabs",
+    "season",
+    "episode",
+    "imdbid",
+    "tvdbid",
+    "tmdbid",
+    "poster_url",
+    "rating",
+    "year",
+    "overview",
+];
 
 #[derive(db::FromRow)]
 pub struct Release {
@@ -35,7 +60,6 @@ pub struct Release {
     pub rating: Option<f64>,
     pub year: Option<i64>,
     pub overview: Option<String>,
-    pub files_data: Option<serde_json::Value>,
 }
 
 impl From<Release> for Item {
@@ -109,9 +133,21 @@ pub fn imdb_id(raw: &str) -> Option<String> {
 
 pub async fn find(guid: &str) -> laravel::Result<Option<Release>> {
     db::table("releases")
+        .select(COLUMNS)
         .filter(col("guid").eq(guid.to_string()))
         .first()
         .await
+}
+
+/// The files of one release and their parts, for its NZB. Empty for a spot not downloaded yet.
+pub async fn files(id: i64) -> laravel::Result<Vec<nzb::File>> {
+    let data = db::default_connection()?
+        .query("SELECT CAST(files_data AS TEXT) FROM releases WHERE id = ?")
+        .bind(id)
+        .scalar::<String>()
+        .await?
+        .unwrap_or_default();
+    Ok(serde_json::from_str(&data).unwrap_or_default())
 }
 
 pub async fn count_grab(id: i64) -> laravel::Result<()> {
@@ -230,6 +266,7 @@ pub async fn search(
     let query = query(search).await?;
     let (total, _) = count(query.clone()).await?;
     let rows = query
+        .select(COLUMNS)
         .order_by(col("posted").desc())
         .limit(limit)
         .offset(offset)
