@@ -8,5 +8,5 @@ cp .env.example .env                                      # fill in APP_KEY (car
 cargo run --release -- db:init                            # tables; the first run prints or creates the admin key
 cargo run --release -- add-group alt.binaries.example     # groups your provider carries
 cargo run --release -- serve --host 0.0.0.0 --port 8000   # API + web page + header scanner
-# `npm run dev` next to it gives hot reload for the web page
+# `npm run dev` next to it reloads the web page when you change it
 ```
