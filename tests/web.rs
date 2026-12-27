@@ -298,3 +298,71 @@ async fn a_user_follows_searches_and_reads_them_as_a_feed(app: Application) -> l
     app.get("/web/watchlist").await.assert_status(401);
     Ok(())
 }
+
+#[laravel::test(app = application)]
+async fn a_watchlist_takes_odd_searches_and_has_an_end(app: Application) -> laravel::Result<()> {
+    seed().await?;
+    let add = async |q: String| {
+        app.post("/web/watchlist")
+            .header("x-api-key", "user-key")
+            .json(json!({ "q": q }))
+            .await
+    };
+    // Syntax of the word index and of XML is only text here.
+    for q in [
+        "show\" OR \"movie",
+        "show* NEAR(",
+        "<show> & 'x'",
+        "Zażółć é",
+    ] {
+        add(q.to_string()).await.assert_ok();
+    }
+    app.get("/api?t=watchlist&apikey=user-key")
+        .await
+        .assert_ok()
+        .assert_see("total=\"0\"");
+    add("x".repeat(201)).await.assert_status(400);
+    for number in 4..100 {
+        add(format!("title {number}")).await.assert_ok();
+    }
+    add("one too many".into()).await.assert_status(400);
+    // The largest feed there can be still answers, and only with what matches.
+    app.delete("/web/watchlist/1")
+        .header("x-api-key", "user-key")
+        .await
+        .assert_ok();
+    add("show".into()).await.assert_ok();
+    app.get("/api?t=watchlist&apikey=user-key")
+        .await
+        .assert_see("total=\"1\"")
+        .assert_see("Show.S01E01");
+    Ok(())
+}
+
+#[laravel::test(app = application)]
+async fn a_feed_is_paged_newest_first_and_names_a_release_once(
+    app: Application,
+) -> laravel::Result<()> {
+    seed().await?;
+    // Both searches find the show.
+    for q in ["show", "s01e01", "some movie"] {
+        app.post("/web/watchlist")
+            .header("x-api-key", "admin-key")
+            .json(json!({ "q": q }))
+            .await
+            .assert_ok();
+    }
+    app.get("/api?t=watchlist&apikey=admin-key")
+        .await
+        .assert_see("total=\"2\"")
+        .assert_see_in_order(&["Show.S01E01", "Some.Movie.2024.1080p"]);
+    app.get("/api?t=watchlist&apikey=admin-key&limit=1&offset=1")
+        .await
+        .assert_see("total=\"2\"")
+        .assert_see("Some.Movie.2024.1080p")
+        .assert_dont_see("Show.S01E01");
+    app.get("/api?t=watchlist&apikey=wrong")
+        .await
+        .assert_see("Incorrect user credentials");
+    Ok(())
+}

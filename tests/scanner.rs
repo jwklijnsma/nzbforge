@@ -499,3 +499,101 @@ async fn a_reindex_looks_at_the_kinds_of_files() -> laravel::Result<()> {
     assert_eq!(categories, [7020, 8000]);
     Ok(())
 }
+
+/// The parts of a release's files: (file name, message ids in order).
+async fn parts_of(name: &str) -> laravel::Result<Vec<(String, Vec<String>)>> {
+    let id: Option<i64> = db::table("releases")
+        .filter(col("name").eq(name.to_string()))
+        .value("id")
+        .await?;
+    let files = app::releases::files(id.expect("the release")).await?;
+    Ok(files
+        .into_iter()
+        .map(|file| {
+            let ids = file
+                .parts
+                .iter()
+                .map(|part| part.1.as_str().unwrap().to_string());
+            (file.name.clone(), ids.collect())
+        })
+        .collect())
+}
+
+#[laravel::test(app = application)]
+async fn many_posts_in_one_go_each_keep_their_own_parts() -> laravel::Result<()> {
+    schema::create().await?;
+    add_group().await?;
+    // More than are built at the same time (50), with their parts mixed.
+    let mut lines = Vec::new();
+    for part in 1..=2 {
+        for post in 0..120 {
+            let number = lines.len() as u64 + 1;
+            lines.push(line(
+                number,
+                &format!("\"Post.n{post:03}.mkv\" yEnc ({part}/2)"),
+            ));
+        }
+    }
+    // A later post, so the group is far enough past the others, that is not whole itself.
+    lines.push(line(241, "\"Unfinished.mkv\" yEnc (1/9)").replace("05 Jan 2026", "06 Jan 2026"));
+    let mut settings = settings(50);
+    settings.limits.expire_days = 100_000;
+    let (headers, made) = pull(&mut pool(lines, 2).await, &group().await?, &settings).await?;
+    assert_eq!((headers, made), (241, 120));
+    for post in [0, 49, 50, 119] {
+        assert_eq!(
+            parts_of(&format!("Post.n{post:03}")).await?,
+            [(
+                format!("Post.n{post:03}.mkv"),
+                vec![format!("<m{}@x>", post + 1), format!("<m{}@x>", post + 121)]
+            )]
+        );
+    }
+    // Only the unfinished post is still waiting.
+    let waiting: Vec<String> = db::table("collections").pluck("base").await?;
+    assert_eq!(waiting, ["Unfinished"]);
+    assert_eq!(db::table("collection_chunks").count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test(app = application)]
+async fn a_post_stored_by_an_older_version_still_becomes_a_release() -> laravel::Result<()> {
+    schema::create().await?;
+    add_group().await?;
+    // No `files`: that column came later.
+    let group_id = group().await?.id;
+    for (base, data) in [
+        (
+            "Whole",
+            r#"{"Whole.mkv":{"total":1,"parts":{"1":["old@x",10]}}}"#,
+        ),
+        (
+            "Half",
+            r#"{"Half.mkv":{"total":2,"parts":{"1":["half@x",10]}}}"#,
+        ),
+    ] {
+        db::table("collections")
+            .insert(db::values! {
+                group_id: group_id,
+                poster: "p",
+                base: base,
+                posted: "2026-01-05 10:00:00.000000",
+                updated: "2026-01-05 10:00:00.000000",
+                data: data,
+                have: 1,
+            })
+            .await?;
+    }
+    let mut settings = settings(10);
+    settings.limits.expire_days = 100_000;
+    let now = parse_date("Tue, 06 Jan 2026 10:00:00 +0000").unwrap();
+    let made = app::scanner::finalize(group_id, "alt.test", now, &settings).await?;
+    assert_eq!(made, 1);
+    assert_eq!(
+        parts_of("Whole").await?,
+        [("Whole.mkv".to_string(), vec!["old@x".to_string()])]
+    );
+    let waiting: Vec<String> = db::table("collections").pluck("base").await?;
+    assert_eq!(waiting, ["Half"]);
+    Ok(())
+}
