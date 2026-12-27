@@ -136,8 +136,8 @@ function Sidebar({ cats, f, set }) {
   );
 }
 
-function Spots({ api, apiKey, me, q }) {
-  const [f, setF] = useState({ cat: "", resolution: "", source: "", lang: "", maxage: "", sort: "date", order: "desc" });
+function Spots({ api, apiKey, me, q, startCat }) {
+  const [f, setF] = useState({ cat: startCat, resolution: "", source: "", lang: "", maxage: "", sort: "date", order: "desc" });
   const [cats, setCats] = useState(null);
   const [data, setData] = useState({ total: 0, items: [] });
   const [state, setState] = useState("loading");
@@ -192,6 +192,7 @@ function Spots({ api, apiKey, me, q }) {
           {active.length > 0 && (
             <button className="link" onClick={() => set({ resolution: "", source: "", lang: "", maxage: "" })}>Clear filters</button>
           )}
+          {q && <WatchButton key={`${q}|${f.cat}`} api={api} q={q} cat={f.cat} />}
           <label className="sortsel">Sort
             <select value={f.sort} onChange={(e) => set({ sort: e.target.value })}>
               {SORTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -249,6 +250,57 @@ function Spots({ api, apiKey, me, q }) {
       </main>
       {open && <SpotPanel api={api} apiKey={apiKey} me={me} guid={open} onClose={() => setOpen(null)} />}
     </div>
+  );
+}
+
+function WatchButton({ api, q, cat }) {
+  const [state, setState] = useState("");
+  const watch = async () => {
+    setState("…");
+    try {
+      await api("/web/watchlist", { method: "POST", body: JSON.stringify({ q, cat: cat ? Number(cat) : null }) });
+      setState("✓ On your watchlist");
+    } catch (e) { setState(e.message); }
+  };
+  return <button className="link" onClick={watch} disabled={!!state}>{state || "Add to watchlist"}</button>;
+}
+
+function Watchlist({ api, apiKey, onOpen }) {
+  const [list, setList] = useState(null);
+  const [error, setError] = useState("");
+  const load = useCallback(() => api("/web/watchlist").then(setList).catch((e) => setError(e.message)), [api]);
+  useEffect(() => { load(); }, [load]);
+  const remove = async (w) => {
+    setError("");
+    try { await api(`/web/watchlist/${w.id}`, { method: "DELETE" }); await load(); }
+    catch (e) { setError(e.message); }
+  };
+  const feed = `${location.origin}/api?t=watchlist&apikey=${encodeURIComponent(apiKey)}`;
+  return (
+    <section className="admin">
+      <div className="grouphead"><h3>Watchlist</h3></div>
+      {error && <p className="error">{error}</p>}
+      {list?.length === 0 && <p className="empty">Nothing here yet. Search for a title and choose “Add to watchlist”.</p>}
+      {list?.length > 0 && (
+        <table className="groups watchlist">
+          <thead><tr><th>Search</th><th>Category</th><th>Last 7 days</th><th><span className="sr">Actions</span></th></tr></thead>
+          <tbody>
+            {list.map((w) => (
+              <tr key={w.id}>
+                <td className="name"><button className="link" onClick={() => onOpen(w)}>{w.q}</button></td>
+                <td>{w.category_name || "All"}</td>
+                <td className="num">{num(w.week)}{w.more ? "+" : ""}</td>
+                <td className="acts"><button className="small ghost" onClick={() => remove(w)} aria-label={`Remove ${w.q}`}>Remove</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="indexer-url">
+        <p>RSS feed of everything that matches, for your downloader or feed reader. It holds your API key, so keep it private:</p>
+        <code>{feed}</code>
+      </div>
+    </section>
   );
 }
 
@@ -714,6 +766,7 @@ export default function App() {
   const [tab, setTab] = useState("spots");
   const [input, setInput] = useState("");
   const [q, setQ] = useState("");
+  const [cat, setCat] = useState("");
   const api = useMemo(() => makeApi(key), [key]);
   const [jobs, setJobs] = useJobs(api, tab === "admin", !!me);
 
@@ -739,6 +792,7 @@ export default function App() {
   if (!key) return <SignIn onKey={(k) => { setKey(k); }} />;
   if (!me) return null;
 
+  const openWatch = (w) => { setInput(w.q); setQ(w.q); setCat(w.cat ? String(w.cat) : ""); setTab("spots"); };
   const search = (e) => { e.preventDefault(); setQ(input.trim()); setTab("spots"); };
 
   return (
@@ -752,11 +806,14 @@ export default function App() {
         <JobPill jobs={jobs} onClick={() => me.is_admin && setTab("admin")} />
         <nav>
           <button className={tab === "spots" ? "on" : ""} onClick={() => setTab("spots")}>Spots</button>
+          <button className={tab === "watchlist" ? "on" : ""} onClick={() => { setCat(""); setTab("watchlist"); }}>Watchlist</button>
           {me.is_admin && <button className={tab === "admin" ? "on" : ""} onClick={() => setTab("admin")}>Admin</button>}
           <button onClick={signOut}>Sign out ({me.username})</button>
         </nav>
       </header>
-      {tab === "spots" ? <Spots api={api} apiKey={key} me={me} q={q} /> : <div className="adminwrap"><Admin api={api} apiKey={key} jobs={jobs} setJobs={setJobs} /></div>}
+      {tab === "spots" && <Spots api={api} apiKey={key} me={me} q={q} startCat={cat} />}
+      {tab === "watchlist" && <div className="adminwrap"><Watchlist api={api} apiKey={key} onOpen={openWatch} /></div>}
+      {tab === "admin" && <div className="adminwrap"><Admin api={api} apiKey={key} jobs={jobs} setJobs={setJobs} /></div>}
     </div>
   );
 }

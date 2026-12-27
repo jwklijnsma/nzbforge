@@ -242,3 +242,59 @@ fn status_has_what_the_page_reads() {
     assert_eq!(status["import"]["state"], "idle");
     assert_eq!(status["scanner"]["queued"], json!([]));
 }
+
+#[laravel::test(app = application)]
+async fn a_user_follows_searches_and_reads_them_as_a_feed(app: Application) -> laravel::Result<()> {
+    seed().await?;
+    let add = async |key: &str, body: Value| {
+        app.post("/web/watchlist")
+            .header("x-api-key", key)
+            .json(&body)
+            .await
+    };
+    // Nothing followed: an empty feed, not every release.
+    let feed = async |key: &str| {
+        app.get(&format!("/api?t=watchlist&apikey={key}"))
+            .await
+            .text()
+    };
+    assert!(feed("user-key").await.contains("total=\"0\""));
+
+    add("user-key", json!({ "q": "show" })).await.assert_ok();
+    add("user-key", json!({ "q": "Show" }))
+        .await
+        .assert_status(409);
+    add("user-key", json!({ "q": "movie", "cat": 5000 }))
+        .await
+        .assert_ok();
+    for bad in [
+        json!({}),
+        json!({ "q": " -- " }),
+        json!({ "q": "x", "cat": "2000" }),
+    ] {
+        add("user-key", bad).await.assert_status(400);
+    }
+
+    let list = get(&app, "/web/watchlist", "user-key").await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list[0]["q"], "movie");
+    assert_eq!(list[0]["category_name"], "TV");
+    // The movie is not a TV release, so only the show is in the feed.
+    let xml = feed("user-key").await;
+    assert!(xml.contains("total=\"1\"") && xml.contains("Show.S01E01"));
+    assert!(!xml.contains("Some.Movie"));
+
+    // Another user sees and removes nothing of it.
+    let id = list[1]["id"].as_i64().unwrap();
+    assert_eq!(get(&app, "/web/watchlist", "admin-key").await, json!([]));
+    let remove = async |key: &str| {
+        app.delete(&format!("/web/watchlist/{id}"))
+            .header("x-api-key", key)
+            .await
+    };
+    remove("admin-key").await.assert_status(404);
+    remove("user-key").await.assert_ok();
+    assert!(feed("user-key").await.contains("total=\"0\""));
+    app.get("/web/watchlist").await.assert_status(401);
+    Ok(())
+}

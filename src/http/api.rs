@@ -10,7 +10,7 @@ use crate::config::Api;
 use crate::releases::{self, Release, Search};
 use crate::usenet::nzb;
 use crate::{netacl, newznab};
-use crate::{runtime, spotnet};
+use crate::{runtime, spotnet, watchlist};
 
 #[laravel::query]
 struct Params {
@@ -77,15 +77,15 @@ pub(crate) fn client_ip(request: &Request, config: &Api) -> String {
     request.ip().to_string()
 }
 
-async fn user_exists(apikey: &str) -> laravel::Result<bool> {
+/// The id of the user with this key.
+async fn user(apikey: &str) -> laravel::Result<Option<i64>> {
     if apikey.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(db::table("users")
+    db::table("users")
         .filter(col("api_key").eq(apikey.to_string()))
-        .count()
-        .await?
-        > 0)
+        .value("id")
+        .await
 }
 
 /// A spot that was never downloaded gets its NZB now. When that fails the release stays without one.
@@ -134,18 +134,18 @@ pub async fn newznab(config: Section<Api>, request: Request) -> laravel::Result<
     }
 
     let apikey = p.apikey.as_deref().unwrap_or_default();
-    if !user_exists(apikey).await? {
+    let Some(user) = user(apikey).await? else {
         return Ok(error(100, "Incorrect user credentials"));
-    }
+    };
     let allowed = config.allowed_ips.as_deref().unwrap_or_default();
     if !netacl::allowed(allowed, &client_ip(&request, &config)) {
         return Ok(error(100, "API key not allowed from this IP address"));
     }
 
+    let limit = number(&p.limit).map_or(50, |n| n.clamp(1, 100)) as u64;
+    let offset = number(&p.offset).map_or(0, |n| n.min(1_000_000_000)) as u64;
     match t {
         "search" | "tvsearch" | "movie" => {
-            let limit = number(&p.limit).map_or(50, |n| n.clamp(1, 100)) as u64;
-            let offset = number(&p.offset).map_or(0, |n| n.min(1_000_000_000)) as u64;
             let search = Search {
                 since: number(&p.maxage).and_then(releases::days_ago),
                 season: number(&p.season),
@@ -157,6 +157,12 @@ pub async fn newznab(config: Section<Api>, request: Request) -> laravel::Result<
                 cat: p.cat,
             };
             let (rows, total) = releases::search(&search, limit, offset).await?;
+            let items: Vec<newznab::Item> = rows.into_iter().map(Into::into).collect();
+            Ok(xml(newznab::rss(&items, total, offset, base, apikey)))
+        }
+        // Not part of Newznab: everything that matches the searches this user follows.
+        "watchlist" => {
+            let (rows, total) = watchlist::feed(user, limit, offset).await?;
             let items: Vec<newznab::Item> = rows.into_iter().map(Into::into).collect();
             Ok(xml(newznab::rss(&items, total, offset, base, apikey)))
         }
