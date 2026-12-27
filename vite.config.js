@@ -1,5 +1,4 @@
 import { rmSync, writeFileSync } from "node:fs";
-import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 // While `vite` runs, public/hot tells Laravel to load the assets from it.
@@ -13,7 +12,9 @@ const hotFile = {
 };
 
 export default defineConfig(({ command }) => ({
-  plugins: [react(), hotFile],
+  plugins: [hotFile],
+  // Preact instead of React: the same components at a fraction of the size.
+  oxc: { jsx: { runtime: "automatic", importSource: "preact" } },
   publicDir: false,
   base: command === "build" ? "/build/" : "/",
   server: { port: 5173, strictPort: true, cors: true },

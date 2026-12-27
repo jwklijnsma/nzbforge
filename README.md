@@ -12,7 +12,7 @@ cp .env.example .env                                      # fill in APP_KEY (car
 cargo run --release -- db:init                            # tables; the first run prints or creates the admin key
 cargo run --release -- add-group alt.binaries.example     # groups your provider carries
 cargo run --release -- serve --host 0.0.0.0 --port 8000   # API + web page + header scanner
-# `npm run dev` next to it gives hot reload for the web page
+# `npm run dev` next to it reloads the web page when you change it
 ```
 
 ## Run with Podman + systemd (Quadlet)
@@ -48,7 +48,7 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `DATABASE_URL` | `sqlite:///nzbforge.db` (container: `sqlite:////data/nzbforge.db`) | The SQLite database, see [Database](docs/database.md). |
 | `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `nzbforge rotate-key NAME` ([Command line](docs/cli.md)). |
 | `SCANNER` | `auto` | Header scanner inside the web process. `auto`: on when `NNTP_HOST` is set. `1`: always on. `0`: off (pulling by hand from the Admin tab still works). |
-| `LOW_MEMORY` | `auto` | `1`: use as little memory as possible, for a small computer (about 65 MB instead of 175 MB in our test). `auto`: on when the computer or container has 1 GB or less. `0`: off. See [Running on a small computer](docs/configuration.md#running-on-a-small-computer). |
+| `LOW_MEMORY` | `auto` | `1`: use as little memory as possible, for a small computer (about 57 MB instead of 165 MB in our test). `auto`: on when the computer or container has 1 GB or less. `0`: off. See [Running on a small computer](docs/configuration.md#running-on-a-small-computer). |
 | `DB_CACHE_MB` | `32` | Memory SQLite may use as a cache, for each database connection (at most 10 of them, see `DB_MAX_CONNECTIONS`). |
 
 ### Usenet server
