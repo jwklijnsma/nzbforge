@@ -7,7 +7,7 @@ flowchart LR
     scan[Scanner] --> coll[Collections<br>per poster and base name]
     coll -- "complete" --> rel[(Releases in SQLite<br>Newznab categories)]
     rel --> api["/api<br>caps, search, tvsearch, movie, get, details"]
-    rel --> web[Web page<br>React]
+    rel --> web[Web page<br>Preact]
   end
   api -- "NZB built on the fly" --> arr[Prowlarr, Sonarr, Radarr]
   web --> user([Browser])

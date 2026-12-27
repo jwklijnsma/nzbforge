@@ -11,7 +11,7 @@ In the Podman env file, don't put quotes or comments after a value. After a chan
 | `DATABASE_URL` | `sqlite:///nzbforge.db` (container: `sqlite:////data/nzbforge.db`) | The SQLite database, see [Database](database.md). |
 | `ADMIN_KEY` | random | API key of the `admin` user. Only used on the very first start, when there are no users yet. At least 12 characters, and not the `change-me...` placeholder of the example files (the app refuses to start with that). A key you set yourself is not written to the log; a generated one is printed once. Changing it later has no effect: to get a new key for a user run `nzbforge rotate-key NAME` ([Command line](cli.md)). |
 | `SCANNER` | `auto` | Header scanner inside the web process. `auto`: on when `NNTP_HOST` is set. `1`: always on. `0`: off (pulling by hand from the Admin tab still works). |
-| `LOW_MEMORY` | `auto` | `1`: use as little memory as possible, for a small computer (about 65 MB instead of 175 MB in our test). `auto`: on when the computer or container has 1 GB or less. `0`: off. See [below](#running-on-a-small-computer). |
+| `LOW_MEMORY` | `auto` | `1`: use as little memory as possible, for a small computer (about 57 MB instead of 165 MB in our test). `auto`: on when the computer or container has 1 GB or less. `0`: off. See [below](#running-on-a-small-computer). |
 | `DB_CACHE_MB` | `32` | Memory SQLite may use as a cache, for each database connection (at most 10 of them, see `DB_MAX_CONNECTIONS`). |
 
 ## Running on a small computer
@@ -39,8 +39,12 @@ Measured with 510,000 headers (29,145 releases, some of 15,000 parts), then four
 | | After the pull | With the lists open |
 |---|---|---|
 | Before | 172 MB | 827 MB |
-| Now | 146 MB | 175 MB |
-| Now, `LOW_MEMORY=1` | 65 MB | 65 MB |
+| Now | about 145 MB | 165 MB |
+| Now, `LOW_MEMORY=1` | 57 MB | 57 MB |
+
+While it waits for the next pull it uses about 22 MB and practically no processor time. To make sure it never takes more than
+you want to give it, set a limit on the container, for example `PodmanArgs=--memory=192m` under `[Container]` in the
+Podman unit, or `docker run --memory=192m`. With such a limit, `LOW_MEMORY=auto` switches itself on.
 
 ## Usenet server
 | Option | Default | What it does |
