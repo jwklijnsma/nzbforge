@@ -16,5 +16,6 @@ pub mod schema;
 pub mod spotnet;
 pub mod sso;
 pub mod usenet;
+pub mod watchlist;
 
 pub use app::{configure, trusted_hosts};

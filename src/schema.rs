@@ -53,6 +53,9 @@ const TABLES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS ix_spot_reports_spot_msgid ON spot_reports (spot_msgid)",
     "CREATE TABLE IF NOT EXISTS spot_blocks (msgid VARCHAR(255) PRIMARY KEY, reason VARCHAR(64) NOT NULL, \
      at DATETIME NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS watches (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, \
+     q VARCHAR(200) NOT NULL, cat INTEGER, added DATETIME NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS ix_watches_user_id ON watches (user_id)",
 ];
 
 /// The word index of the release names, kept up to date by triggers.

@@ -227,7 +227,15 @@ pub async fn search(
     limit: u64,
     offset: u64,
 ) -> laravel::Result<(Vec<Release>, u64)> {
-    let query = query(search).await?;
+    page(query(search).await?, limit, offset).await
+}
+
+/// Newest first: one page of what a query matches, and the number of matches.
+pub async fn page(
+    query: db::Builder,
+    limit: u64,
+    offset: u64,
+) -> laravel::Result<(Vec<Release>, u64)> {
     let (total, _) = count(query.clone()).await?;
     let rows = query
         .order_by(col("posted").desc())

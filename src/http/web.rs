@@ -16,7 +16,7 @@ use crate::releases::{self, Search};
 use crate::runtime::{self, Import, Jobs};
 use crate::sso::{self, Sso};
 use crate::usenet::nzb;
-use crate::{maintenance, netacl, newznab, scanner, spotnet};
+use crate::{maintenance, netacl, newznab, scanner, spotnet, watchlist};
 
 /// An error as the web page reads it: a status and `{"detail": "..."}`.
 pub struct Fail(StatusCode, String);
@@ -46,6 +46,7 @@ fn ok(value: Value) -> Reply {
 
 #[derive(db::FromRow)]
 struct User {
+    id: i64,
     username: String,
     is_admin: bool,
 }
@@ -264,6 +265,61 @@ pub async fn search(config: Section<Api>, request: Request) -> Reply {
         .await?;
     let items: Vec<Value> = rows.iter().map(Release::summary).collect();
     ok(json!({ "total": total, "more": more, "items": items }))
+}
+
+/// The searches this user follows, with what they found in the last week.
+pub async fn watchlist(config: Section<Api>, request: Request) -> Reply {
+    let user = user(&config, &request).await?;
+    let mut list = Vec::new();
+    for watch in watchlist::of(user.id).await? {
+        let recent = Search {
+            since: releases::days_ago(7),
+            ..watch.search()
+        };
+        let (found, more) = releases::count(releases::query(&recent).await?).await?;
+        let category = watch.cat.and_then(|cat| u32::try_from(cat).ok());
+        list.push(json!({
+            "id": watch.id, "q": watch.q, "cat": watch.cat,
+            "category_name": category.map(newznab::category_name), "week": found, "more": more,
+        }));
+    }
+    ok(Value::Array(list))
+}
+
+pub async fn add_watch(config: Section<Api>, request: Request) -> Reply {
+    let user = user(&config, &request).await?;
+    let input = body(&request);
+    let q = input["q"].as_str().unwrap_or_default().trim();
+    // A search without a letter or digit would follow every release.
+    if releases::match_query(q).is_empty() || q.chars().count() > watchlist::MAX_LENGTH {
+        return fail(StatusCode::BAD_REQUEST, "Not a search that can be followed");
+    }
+    let cat = match &input["cat"] {
+        Value::Null => None,
+        cat => match cat.as_i64().filter(|c| (1000..10_000).contains(c)) {
+            Some(cat) => Some(cat),
+            None => return fail(StatusCode::BAD_REQUEST, "Not a category"),
+        },
+    };
+    if watchlist::of(user.id).await?.len() as u64 >= watchlist::MAX {
+        return fail(StatusCode::BAD_REQUEST, "The watchlist is full");
+    }
+    if !watchlist::add(user.id, q, cat).await? {
+        return fail(StatusCode::CONFLICT, "This is on your watchlist already");
+    }
+    ok(json!({ "ok": true }))
+}
+
+pub async fn delete_watch(
+    config: Section<Api>,
+    Params(id): Params<i64>,
+    request: Request,
+) -> Reply {
+    let user = user(&config, &request).await?;
+    if !watchlist::remove(user.id, id).await? {
+        return fail(StatusCode::NOT_FOUND, "Not on your watchlist");
+    }
+    ok(json!({ "ok": true }))
 }
 
 #[derive(db::FromRow, Serialize, serde::Deserialize, Clone)]

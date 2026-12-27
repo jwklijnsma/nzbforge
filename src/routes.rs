@@ -17,6 +17,9 @@ pub fn routes(route: &mut Router) {
     // The JSON API of the web page.
     route.get("/web/me", web::me);
     route.get("/web/search", web::search);
+    route.get("/web/watchlist", web::watchlist);
+    route.post("/web/watchlist", web::add_watch);
+    route.delete("/web/watchlist/{id}", web::delete_watch);
     route.get("/web/categories", web::categories);
     route.get("/web/release/{guid}", web::show);
     route.post("/web/release/{guid}/send", web::send);
