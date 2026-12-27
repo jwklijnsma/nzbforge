@@ -289,7 +289,7 @@ function Watchlist({ api, apiKey, onOpen }) {
               <tr key={w.id}>
                 <td className="name"><button className="link" onClick={() => onOpen(w)}>{w.q}</button></td>
                 <td>{w.category_name || "All"}</td>
-                <td>{num(w.week)}{w.more ? "+" : ""}</td>
+                <td className="num">{num(w.week)}{w.more ? "+" : ""}</td>
                 <td className="acts"><button className="small ghost" onClick={() => remove(w)} aria-label={`Remove ${w.q}`}>Remove</button></td>
               </tr>
             ))}
