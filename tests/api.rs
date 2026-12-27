@@ -150,6 +150,10 @@ async fn the_key_only_works_from_an_allowed_address(app: Application) -> laravel
         .with_ip([203, 0, 113, 7])
         .await
         .assert_see("not allowed from this IP address");
+    app.get("/api?t=watchlist&apikey=secret-key")
+        .with_ip([203, 0, 113, 7])
+        .await
+        .assert_see("not allowed from this IP address");
     app.get("/api?t=search&apikey=secret-key")
         .with_ip([10, 1, 2, 3])
         .await
