@@ -97,7 +97,6 @@ pub(crate) fn unix(time: DateTime) -> laravel::Result<i64> {
 #[derive(db::FromRow)]
 struct Collection {
     id: i64,
-    group_id: i64,
     poster: String,
     base: String,
     set_total: Option<i64>,
@@ -293,8 +292,21 @@ pub fn verdict(
     }
 }
 
+/// A collection as `finalize` looks at it.
+#[derive(db::FromRow)]
+struct Pending {
+    id: i64,
+    poster: String,
+    base: String,
+    set_total: Option<i64>,
+    posted: DateTime,
+    updated: DateTime,
+    files: Option<Value>,
+    have: Option<i64>,
+}
+
 async fn make_release(
-    collection: &Collection,
+    collection: &Pending,
     group: &str,
     files: BTreeMap<String, FileData>,
     filters: &Filters,
@@ -371,7 +383,18 @@ pub async fn finalize(
     let mut made = 0;
     let mut after = 0;
     loop {
-        let page: Vec<Collection> = db::table("collections")
+        // Without the parts (`data`): most posts on a page are not ready yet.
+        let page: Vec<Pending> = db::table("collections")
+            .select([
+                "id",
+                "poster",
+                "base",
+                "set_total",
+                "posted",
+                "updated",
+                "files",
+                "have",
+            ])
             .filter(col("group_id").eq(group_id))
             .filter(col("id").gt(after))
             .order_by(col("id").asc())
@@ -386,15 +409,32 @@ pub async fn finalize(
         let mut pending = Some(page);
         made += db::transaction(async |_| {
             let page = pending.take().unwrap_or_default();
-            finalize_page(page, group_id, group, pulled_to, settings, now).await
+            finalize_page(page, group, pulled_to, settings, now).await
         })
         .await?;
     }
 }
 
+/// The stored parts of these collections, without their later chunks.
+async fn first_parts(ids: &[i64]) -> laravel::Result<HashMap<i64, Value>> {
+    #[derive(db::FromRow)]
+    struct Parts {
+        id: i64,
+        data: Value,
+    }
+    let rows: Vec<Parts> = db::table("collections")
+        .select(["id", "data"])
+        .filter(col("id").is_in(ids.to_vec()))
+        .get()
+        .await?;
+    Ok(rows.into_iter().map(|row| (row.id, row.data)).collect())
+}
+
+/// Collections whose parts are in memory at the same time.
+const BUILD: usize = 50;
+
 async fn finalize_page(
-    page: Vec<Collection>,
-    group_id: i64,
+    page: Vec<Pending>,
     group: &str,
     pulled_to: i64,
     settings: &Settings,
@@ -403,19 +443,22 @@ async fn finalize_page(
     let limits = &settings.limits;
     let mut made = 0;
     let mut done = Vec::new();
+    let mut ready = Vec::new();
     for mut collection in page {
-        debug_assert_eq!(collection.group_id, group_id);
-        let data = std::mem::take(&mut collection.data);
-        let totals: BTreeMap<String, u64> = collection
+        let known = collection
             .files
             .take()
-            .and_then(|f| serde_json::from_value(f).ok())
-            .unwrap_or_else(|| {
-                file_map(data.clone())
-                    .into_iter()
-                    .map(|(n, f)| (n, f.total))
-                    .collect()
-            });
+            .and_then(|f| serde_json::from_value(f).ok());
+        let totals: BTreeMap<String, u64> = match known {
+            Some(totals) => totals,
+            // Stored by an older version: the totals are only with the parts.
+            None => first_parts(&[collection.id])
+                .await?
+                .into_values()
+                .flat_map(file_map)
+                .map(|(n, f)| (n, f.total))
+                .collect(),
+        };
         let updated = unix(collection.updated)?;
         let verdict = verdict(
             now - updated,
@@ -429,11 +472,19 @@ async fn finalize_page(
         if verdict == Verdict::Wait {
             continue;
         }
-        if verdict == Verdict::Ready {
-            let files = collection_parts(collection.id, data).await?;
-            made += u64::from(make_release(&collection, group, files, &settings.filters).await?);
-        }
         done.push(collection.id);
+        if verdict == Verdict::Ready {
+            ready.push(collection);
+        }
+    }
+    for chunk in ready.chunks(BUILD) {
+        let ids: Vec<i64> = chunk.iter().map(|c| c.id).collect();
+        let mut parts = first_parts(&ids).await?;
+        for collection in chunk {
+            let data = parts.remove(&collection.id).unwrap_or_default();
+            let files = collection_parts(collection.id, data).await?;
+            made += u64::from(make_release(collection, group, files, &settings.filters).await?);
+        }
     }
     for ids in done.chunks(ROWS) {
         db::table("collection_chunks")

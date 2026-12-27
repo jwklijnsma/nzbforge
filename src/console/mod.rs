@@ -23,6 +23,9 @@ fn new_key() -> laravel::Result<String> {
 pub async fn init(console: &mut Console) -> laravel::Result<u8> {
     schema::create().await?;
     console.success("The tables are there.");
+    if runtime::low_memory() {
+        console.info("Low-memory mode is on (LOW_MEMORY=0 switches it off).");
+    }
     if db::table("users").count().await? == 0 {
         let chosen = runtime::env("ADMIN_KEY")
             .map(|k| k.trim().to_string())

@@ -2,7 +2,7 @@
 //! group import and the status the web page shows.
 
 use std::collections::{BTreeSet, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
 use laravel::db::{self, col, values};
@@ -21,15 +21,68 @@ const SPOTNET_PROFILE: [(&str, &str); 4] = [
     ("RETENTION_DAYS", "365"),
 ];
 
+/// LOW_MEMORY: smaller steps everywhere, for a small computer. What is set wins.
+const LOW_MEMORY: [(&str, &str); 9] = [
+    ("NNTP_CONNECTIONS", "2"),
+    ("SCAN_BATCH", "2000"),
+    ("NNTP_MAX_RESPONSE_MB", "32"),
+    ("NFO_PER_PASS", "25"),
+    ("ENRICH_PER_PASS", "200"),
+    ("ENRICH_WORKERS", "2"),
+    ("DB_CACHE_MB", "4"),
+    ("DB_MAX_CONNECTIONS", "3"),
+    ("NZB_MAX_SEGMENTS", "250000"),
+];
+
+/// With this much memory or less, LOW_MEMORY is on unless it is set to 0.
+const SMALL: u64 = 1 << 30;
+
+fn set(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
 pub fn env(name: &str) -> Option<String> {
-    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    set(name).or_else(|| {
-        let spotnet = set("PROFILE").is_some_and(|p| p.trim().eq_ignore_ascii_case("spotnet"));
-        SPOTNET_PROFILE
-            .iter()
-            .find(|(key, _)| spotnet && *key == name)
+    let default = |list: &[(&str, &str)]| {
+        list.iter()
+            .find(|(key, _)| *key == name)
             .map(|(_, value)| value.to_string())
-    })
+    };
+    set(name)
+        .or_else(|| {
+            set("PROFILE")
+                .filter(|p| p.trim().eq_ignore_ascii_case("spotnet"))
+                .and_then(|_| default(&SPOTNET_PROFILE))
+        })
+        .or_else(|| default(&LOW_MEMORY).filter(|_| low_memory()))
+}
+
+/// LOW_MEMORY=1/0 forces the low-memory mode on or off; without it, the memory there is decides.
+pub fn low_memory() -> bool {
+    static SMALL_COMPUTER: LazyLock<bool> = LazyLock::new(|| {
+        let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+        // Control groups version 2, or 1 on an older system.
+        let mut cgroup = read("/sys/fs/cgroup/memory.max");
+        if cgroup.is_empty() {
+            cgroup = read("/sys/fs/cgroup/memory/memory.limit_in_bytes");
+        }
+        memory_limit(&read("/proc/meminfo"), &cgroup).is_some_and(|bytes| bytes <= SMALL)
+    });
+    match set("LOW_MEMORY") {
+        Some(mode) if !mode.trim().eq_ignore_ascii_case("auto") => truthy(&mode),
+        _ => *SMALL_COMPUTER,
+    }
+}
+
+/// The memory nzbforge may use, in bytes: the computer's, or less when its container has a limit.
+pub fn memory_limit(meminfo: &str, cgroup: &str) -> Option<u64> {
+    let total = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+        .map(|kilobytes| kilobytes * 1024);
+    // "max" when there is no limit.
+    let limit = cgroup.trim().parse::<u64>().ok();
+    total.into_iter().chain(limit).min()
 }
 
 pub fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {

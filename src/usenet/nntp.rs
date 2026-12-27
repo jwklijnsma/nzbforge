@@ -16,10 +16,7 @@ use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs};
 const MAX_LINE: usize = 1 << 16;
 
 fn number(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(default)
+    crate::runtime::env_or(name, default)
 }
 
 /// The provider is a third party: one reply may not take more than this.
