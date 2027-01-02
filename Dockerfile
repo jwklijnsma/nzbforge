@@ -8,7 +8,7 @@ RUN npm run build
 
 # ---- server ----
 # Built on the machine's own processor and cross-compiled, because compiling Rust under emulation takes hours.
-FROM --platform=$BUILDPLATFORM rust:1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
+FROM --platform=$BUILDPLATFORM rust:1-slim-trixie@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a94786fd3b4addf82d18f97 AS build
 ARG TARGETARCH
 ARG BUILDARCH
 RUN set -eu; \
